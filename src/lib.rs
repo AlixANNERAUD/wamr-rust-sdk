@@ -12,8 +12,7 @@
 extern crate alloc;
 
 #[cfg(feature = "interpreter")]
-#[path = "interpreter/allocation.rs"]
-mod allocation;
+pub mod interpreter;
 
 #[cfg(not(feature = "interpreter"))]
 mod standard;

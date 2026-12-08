@@ -24,7 +24,11 @@ extern "C" fn wamr_sdk_allocate(linear: bool, size: u32) -> *mut c_void {
     };
     // SAFETY: The layout has space for the header and the requested bytes.
     unsafe {
-        let pointer = if linear { alloc_zeroed(layout) } else { alloc(layout) };
+        let pointer = if linear {
+            alloc_zeroed(layout)
+        } else {
+            alloc(layout)
+        };
         if pointer.is_null() {
             return null_mut();
         }
