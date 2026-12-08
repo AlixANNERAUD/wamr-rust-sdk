@@ -201,3 +201,30 @@ To build the `wamr-sys` and `wamr-rust-sdk` crates, follow these steps:
 
 - [Rust on ESP-IDF "Hello, World" template](https://github.com/esp-rs/esp-idf-template?tab=readme-ov-file#rust-on-esp-idf-hello-world-template) is a good example
 - Ensure that `LIBCLANG_PATH` is correctly set (something like: */home/<user>/.rustup/toolchains/esp/xtensa-esp32-elf-clang/esp-<version>/esp-clang/lib*, if on a Mac). If not, there might be something wrong with your espup installation.
+
+## Classic interpreter profile
+
+Enable `interpreter` to build the classic interpreter and use
+`wamr_rust_sdk::interpreter` with `alloc`. This profile disables the fast
+interpreter, ahead-of-time compilation, SIMD, guest threads and built-in WASI.
+It uses software bounds checks and reserves each guest's linear memory limit
+in a contiguous allocation. The module retains its source until unload.
+
+The profile builds on x86-64 and AArch64 GNU/Linux and supports the
+`xtensa-esp32-none-elf` and `thumbv7em-none-eabihf` bare-metal targets. Place the
+corresponding GCC and newlib toolchain on the path or set `WAMR_C_COMPILER`.
+Bare-metal linkers must provide `_stack_end` for the stack that runs guest
+calls. The interpreter profile supplies allocator callbacks and uses the
+embedding program's Rust global allocator.
+
+Create one `Runtime<T>` and declare your native imports in static
+`HostModule<T>` tables. Imports receive an exclusive `Caller<T>` and scalar
+arguments. `Caller::data_and_memory` borrows the instance's host data and
+the current linear memory together. Use bounds-checked slice operations to
+read and write guest ranges.
+
+`Instance::call` runs an exported command with a nonzero instruction budget.
+After `Call::Suspended`, use `Instance::resume` to continue the same
+invocation. A host import can request suspension with `Caller::suspend`.
+The import returns before suspension and the interpreter preserves its
+return value. Drop the instance to cancel a suspended call.
