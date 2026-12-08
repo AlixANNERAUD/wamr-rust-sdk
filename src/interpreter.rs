@@ -342,5 +342,33 @@ mod tests {
             instance.call(c"trap", budget),
             Err(Error::Trap(_))
         ));
+
+        let source = wat::parse_str(
+            r#"(module
+            (memory 3 19 (pagesize 1))
+            (func (export "_start")
+                (if (i32.ne (memory.grow (i32.const 5)) (i32.const 3)) (then unreachable)))
+            (func (export "trap") (drop (i32.load8_u (i32.const 8))))
+        )"#,
+        )
+        .unwrap();
+        let byte_module = runtime.load(source).unwrap();
+        let mut byte_instance = byte_module
+            .instantiate(0, NonZeroU32::new(12 * 1024).unwrap(), 9)
+            .unwrap();
+        let memory = byte_instance.data_and_memory().unwrap().1;
+        assert_eq!(memory.len(), 3);
+        let address = memory.as_ptr();
+        assert_eq!(
+            byte_instance.call(c"_start", budget).unwrap(),
+            Call::Complete
+        );
+        let memory = byte_instance.data_and_memory().unwrap().1;
+        assert_eq!(memory, &[0; 8]);
+        assert_eq!(memory.as_ptr(), address);
+        assert!(matches!(
+            byte_instance.call(c"trap", budget),
+            Err(Error::Trap(_))
+        ));
     }
 }
