@@ -187,7 +187,11 @@ fn build_wamrc(wamr_root: &Path) {
     Config::new(&wamr_compiler_path)
         .out_dir(wamrc_build_path)
         .define("WAMR_BUILD_WITH_CUSTOM_LLVM", "1")
-        .define("LLVM_DIR", env::var("LLVM_LIB_CFG_PATH").expect("LLVM_LIB_CFG_PATH isn't specified in config.toml"))
+        .define(
+            "LLVM_DIR",
+            env::var("LLVM_LIB_CFG_PATH")
+                .expect("LLVM_LIB_CFG_PATH isn't specified in config.toml"),
+        )
         .build();
 }
 
@@ -246,38 +250,92 @@ fn build_interpreter(wamr_root: &Path) {
         .define("CMAKE_TRY_COMPILE_TARGET_TYPE", "STATIC_LIBRARY")
         .no_default_flags(true);
 
-    match target.as_str() {
+    let cortex = [
+        "-mcpu=cortex-m4",
+        "-mthumb",
+        "-mfpu=fpv4-sp-d16",
+        "-mfloat-abi=hard",
+    ];
+    let toolchain = match target.as_str() {
         "xtensa-esp32-none-elf" => {
             configuration
                 .define("CMAKE_SYSTEM_NAME", "Generic")
                 .define("WAMR_BUILD_TARGET", "XTENSA")
-                .define("CMAKE_C_COMPILER", compiler_for("xtensa-esp32-elf-gcc"))
                 .define("WAMR_BARE_METAL", "1")
                 .define("WAMR_XTENSA_ESP32", "1");
+            Some((compiler_for("xtensa-esp32-elf-gcc"), &[][..]))
         }
         "thumbv7em-none-eabihf" => {
             configuration
                 .define("CMAKE_SYSTEM_NAME", "Generic")
                 .define("WAMR_BUILD_TARGET", "THUMB_VFP")
-                .define("CMAKE_C_COMPILER", compiler_for("arm-none-eabi-gcc"))
                 .define("WAMR_BARE_METAL", "1")
                 .define("WAMR_CORTEX_M4F", "1");
+            Some((compiler_for("arm-none-eabi-gcc"), &cortex[..]))
         }
-        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => {
-            println!("cargo:rustc-link-lib=m");
-            println!("cargo:rustc-link-lib=pthread");
-        }
+        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => None,
         _ => panic!("The classic interpreter profile does not support {target}"),
+    };
+    if let Some((compiler, _)) = &toolchain {
+        configuration.define("CMAKE_C_COMPILER", compiler);
     }
 
     let output = configuration.build_target("wamr_interpreter").build();
     println!("cargo:rustc-link-search=native={}/build", output.display());
     println!("cargo:rustc-link-lib=static=wamr_interpreter");
+
+    if let Some((compiler, flags)) = toolchain {
+        link_bare_metal_libraries(&compiler, flags, &output, target.starts_with("xtensa"));
+    } else {
+        println!("cargo:rustc-link-lib=m");
+        println!("cargo:rustc-link-lib=pthread");
+    }
 }
 
 fn compiler_for(default: &str) -> PathBuf {
-    cc::Build::new().compiler(env::var("WAMR_C_COMPILER").unwrap_or_else(|_| default.into()))
+    cc::Build::new()
+        .compiler(env::var("WAMR_C_COMPILER").unwrap_or_else(|_| default.into()))
         .get_compiler()
         .path()
         .to_owned()
+}
+
+fn compiler_location(compiler: &Path, flags: &[&str], option: &str) -> PathBuf {
+    let output = std::process::Command::new(compiler)
+        .args(flags)
+        .arg(option)
+        .output()
+        .expect("run the target C compiler");
+    assert!(output.status.success(), "C compiler failed on {option}");
+    PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+}
+
+fn link_bare_metal_libraries(compiler: &Path, flags: &[&str], output: &Path, xtensa: bool) {
+    let libc = compiler_location(compiler, flags, "-print-file-name=libc.a");
+    let math = compiler_location(compiler, flags, "-print-file-name=libm.a");
+    assert!(
+        libc.is_file() && math.is_file(),
+        "the target GCC must provide newlib"
+    );
+    let archive = output.join("libwamr_c.a");
+    std::fs::copy(&libc, &archive).expect("copy the target C library");
+    if xtensa {
+        // The firmware supplies the stack protector. Keep the rest of newlib
+        // available for loader diagnostics and symbol lookup.
+        let archiver = compiler_location(compiler, flags, "-print-prog-name=ar");
+        assert!(std::process::Command::new(archiver)
+            .arg("d")
+            .arg(&archive)
+            .arg("libc_a-stack_protector.o")
+            .status()
+            .expect("run the target archiver")
+            .success());
+    }
+    println!("cargo:rustc-link-search=native={}", output.display());
+    println!(
+        "cargo:rustc-link-search=native={}",
+        math.parent().unwrap().display()
+    );
+    println!("cargo:rustc-link-lib=static=wamr_c");
+    println!("cargo:rustc-link-lib=static=m");
 }

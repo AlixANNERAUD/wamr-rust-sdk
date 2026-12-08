@@ -42,4 +42,4 @@ set(WAMR_BUILD_LOG 0)
 
 include("${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake")
 add_library(wamr_interpreter STATIC interpreter.c ${WAMR_RUNTIME_LIB_SOURCE})
-target_compile_options(wamr_interpreter PRIVATE -Os -ffunction-sections -fdata-sections)
+target_compile_options(wamr_interpreter PRIVATE -Oz -ffunction-sections -fdata-sections)
