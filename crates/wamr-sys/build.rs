@@ -330,12 +330,29 @@ fn link_bare_metal_libraries(compiler: &Path, flags: &[&str], output: &Path, xte
             .status()
             .expect("run the target archiver")
             .success());
+
+        // The firmware linker places .literal.* next to each object's code.
+        // Some newlib assembly still uses an unsuffixed .literal section.
+        let objcopy = compiler_location(compiler, flags, "-print-prog-name=objcopy");
+        assert!(std::process::Command::new(objcopy)
+            .args(["--rename-section", ".literal=.literal.newlib"])
+            .arg(&archive)
+            .status()
+            .expect("run the target object copier")
+            .success());
     }
+    let builtins = compiler_location(compiler, flags, "-print-libgcc-file-name");
+    assert!(builtins.is_file(), "the target GCC must provide libgcc");
     println!("cargo:rustc-link-search=native={}", output.display());
     println!(
         "cargo:rustc-link-search=native={}",
         math.parent().unwrap().display()
     );
     println!("cargo:rustc-link-lib=static=wamr_c");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        builtins.parent().unwrap().display()
+    );
     println!("cargo:rustc-link-lib=static=m");
+    println!("cargo:rustc-link-lib=static=gcc");
 }
