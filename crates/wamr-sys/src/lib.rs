@@ -9,5 +9,9 @@
 #![allow(non_snake_case)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "interpreter")]
+pub mod interpreter;
+
 // This matches bindgen::Builder output
+#[cfg(not(feature = "interpreter"))]
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));

@@ -1,0 +1,90 @@
+#include "wasm_export.h"
+
+extern void *wamr_sdk_allocate(bool linear, unsigned int size);
+extern void *wamr_sdk_resize(bool linear, void *pointer, unsigned int size);
+extern void wamr_sdk_free(void *pointer);
+
+static void *
+allocate(mem_alloc_usage_t usage, unsigned int size)
+{
+    return wamr_sdk_allocate(usage == Alloc_For_LinearMemory, size);
+}
+
+static void *
+resize(mem_alloc_usage_t usage, bool mapped, void *pointer, unsigned int size)
+{
+    if (mapped)
+        return NULL;
+    return wamr_sdk_resize(usage == Alloc_For_LinearMemory, pointer, size);
+}
+
+static void
+deallocate(mem_alloc_usage_t usage, void *pointer)
+{
+    (void)usage;
+    wamr_sdk_free(pointer);
+}
+
+bool
+wamr_sdk_initialize(void)
+{
+    RuntimeInitArgs options = { 0 };
+    options.mem_alloc_type = Alloc_With_Allocator;
+    options.mem_alloc_option.allocator.malloc_func = allocate;
+    options.mem_alloc_option.allocator.realloc_func = resize;
+    options.mem_alloc_option.allocator.free_func = deallocate;
+    return wasm_runtime_full_init(&options);
+}
+
+bool
+wamr_sdk_imports_linked(wasm_module_t module)
+{
+    int32_t count = wasm_runtime_get_import_count(module);
+    if (count < 0)
+        return false;
+    for (int32_t index = 0; index < count; ++index) {
+        wasm_import_t import = { 0 };
+        wasm_runtime_get_import_type(module, index, &import);
+        if (import.kind != WASM_IMPORT_EXPORT_KIND_FUNC || !import.linked)
+            return false;
+    }
+    return true;
+}
+
+wasm_module_inst_t
+wamr_sdk_instantiate(wasm_module_t module, void *data, uint32_t stack_size,
+                     uint32_t maximum_pages, char *error, uint32_t error_size)
+{
+    struct InstantiationArgs2 *options;
+    if (!wasm_runtime_instantiation_args_create(&options))
+        return NULL;
+    wasm_runtime_instantiation_args_set_custom_data(options, data);
+    wasm_runtime_instantiation_args_set_default_stack_size(options, stack_size);
+    wasm_runtime_instantiation_args_set_max_memory_pages(options, maximum_pages);
+    wasm_runtime_instantiation_args_set_host_managed_heap_size(options, 0);
+    wasm_module_inst_t instance =
+        wasm_runtime_instantiate_ex2(module, options, error, error_size);
+    wasm_runtime_instantiation_args_destroy(options);
+    return instance;
+}
+
+wasm_function_inst_t
+wamr_sdk_find_command(wasm_module_inst_t instance, const char *name)
+{
+    wasm_function_inst_t function = wasm_runtime_lookup_function(instance, name);
+    if (function && !wasm_func_get_param_count(function, instance)
+        && !wasm_func_get_result_count(function, instance))
+        return function;
+    return NULL;
+}
+
+uint8_t *
+wamr_sdk_memory(wasm_module_inst_t instance, uint64_t *size)
+{
+    wasm_memory_inst_t memory = wasm_runtime_get_default_memory(instance);
+    if (!memory)
+        return NULL;
+    *size = (uint64_t)wasm_memory_get_cur_page_count(memory)
+            * wasm_memory_get_bytes_per_page(memory);
+    return wasm_memory_get_base_address(memory);
+}

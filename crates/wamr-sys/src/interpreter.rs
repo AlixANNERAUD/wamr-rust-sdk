@@ -1,0 +1,61 @@
+//! Low-level interface to the allocator-backed interpreter profile.
+
+use core::ffi::{c_char, c_int, c_void};
+
+pub type Module = *mut c_void;
+pub type Instance = *mut c_void;
+pub type Execution = *mut c_void;
+pub type Function = *mut c_void;
+
+#[repr(C)]
+pub struct NativeSymbol {
+    pub name: *const c_char,
+    pub function: unsafe extern "C" fn(Execution, *mut u64),
+    pub signature: *const c_char,
+    pub attachment: *const c_void,
+}
+
+extern "C" {
+    pub fn wamr_sdk_initialize() -> bool;
+    pub fn wasm_runtime_destroy();
+    pub fn wasm_runtime_register_natives_raw(
+        module: *const c_char,
+        symbols: *mut NativeSymbol,
+        count: u32,
+    ) -> bool;
+    pub fn wasm_runtime_load(
+        source: *mut u8,
+        size: u32,
+        error: *mut c_char,
+        error_size: u32,
+    ) -> Module;
+    pub fn wamr_sdk_imports_linked(module: Module) -> bool;
+    pub fn wasm_runtime_unload(module: Module);
+    pub fn wamr_sdk_instantiate(
+        module: Module,
+        data: *mut c_void,
+        stack_size: u32,
+        maximum_pages: u32,
+        error: *mut c_char,
+        error_size: u32,
+    ) -> Instance;
+    pub fn wasm_runtime_deinstantiate(instance: Instance);
+    pub fn wasm_runtime_create_exec_env(instance: Instance, stack_size: u32) -> Execution;
+    pub fn wasm_runtime_destroy_exec_env(execution: Execution);
+    pub fn wasm_runtime_get_module_inst(execution: Execution) -> Instance;
+    pub fn wasm_runtime_get_custom_data(instance: Instance) -> *mut c_void;
+    pub fn wasm_runtime_get_function_attachment(execution: Execution) -> *const c_void;
+    pub fn wamr_sdk_find_command(instance: Instance, name: *const c_char) -> Function;
+    pub fn wasm_runtime_call_wasm(
+        execution: Execution,
+        function: Function,
+        count: u32,
+        arguments: *mut u32,
+    ) -> bool;
+    pub fn wasm_runtime_set_instruction_count_limit(execution: Execution, limit: c_int);
+    pub fn wasm_runtime_can_resume_wasm(execution: Execution) -> bool;
+    pub fn wasm_runtime_resume_wasm(execution: Execution, count: u32, arguments: *mut u32) -> bool;
+    pub fn wasm_runtime_get_exception(instance: Instance) -> *const c_char;
+    pub fn wasm_runtime_set_exception(instance: Instance, message: *const c_char);
+    pub fn wamr_sdk_memory(instance: Instance, size: *mut u64) -> *mut u8;
+}

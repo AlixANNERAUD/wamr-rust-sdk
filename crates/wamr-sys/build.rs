@@ -220,6 +220,14 @@ fn main() {
     let wamr_root = wamr_root.join("wasm-micro-runtime");
     assert!(wamr_root.exists());
 
+    if cfg!(feature = "interpreter") {
+        println!("cargo:rerun-if-env-changed=WAMR_C_COMPILER");
+        println!("cargo:rerun-if-changed=interpreter");
+        println!("cargo:rerun-if-changed=wasm-micro-runtime");
+        build_interpreter(&wamr_root);
+        return;
+    }
+
     if !check_is_espidf() {
         // because the ESP-IDF build procedure differs from the regular one
         // (build internally by esp-idf-sys),
@@ -228,4 +236,48 @@ fn main() {
     }
 
     generate_bindings(&wamr_root);
+}
+
+fn build_interpreter(wamr_root: &Path) {
+    let target = env::var("TARGET").unwrap();
+    let mut configuration = Config::new("interpreter");
+    configuration
+        .define("WAMR_ROOT_DIR", wamr_root)
+        .define("CMAKE_TRY_COMPILE_TARGET_TYPE", "STATIC_LIBRARY")
+        .no_default_flags(true);
+
+    match target.as_str() {
+        "xtensa-esp32-none-elf" => {
+            configuration
+                .define("CMAKE_SYSTEM_NAME", "Generic")
+                .define("WAMR_BUILD_TARGET", "XTENSA")
+                .define("CMAKE_C_COMPILER", compiler_for("xtensa-esp32-elf-gcc"))
+                .define("WAMR_BARE_METAL", "1")
+                .define("WAMR_XTENSA_ESP32", "1");
+        }
+        "thumbv7em-none-eabihf" => {
+            configuration
+                .define("CMAKE_SYSTEM_NAME", "Generic")
+                .define("WAMR_BUILD_TARGET", "THUMB_VFP")
+                .define("CMAKE_C_COMPILER", compiler_for("arm-none-eabi-gcc"))
+                .define("WAMR_BARE_METAL", "1")
+                .define("WAMR_CORTEX_M4F", "1");
+        }
+        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => {
+            println!("cargo:rustc-link-lib=m");
+            println!("cargo:rustc-link-lib=pthread");
+        }
+        _ => panic!("The classic interpreter profile does not support {target}"),
+    }
+
+    let output = configuration.build_target("wamr_interpreter").build();
+    println!("cargo:rustc-link-search=native={}/build", output.display());
+    println!("cargo:rustc-link-lib=static=wamr_interpreter");
+}
+
+fn compiler_for(default: &str) -> PathBuf {
+    cc::Build::new().compiler(env::var("WAMR_C_COMPILER").unwrap_or_else(|_| default.into()))
+        .get_compiler()
+        .path()
+        .to_owned()
 }

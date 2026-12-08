@@ -13,6 +13,8 @@ categories = ["api-bindings", "wasm"]
 keywords = ["api-bindings", "wasm", "webassembly"]
 include = [
     "/build.rs",
+    "/interpreter",
+    "/src/interpreter.rs",
     "/src/lib.rs",
     "/wasm-micro-runtime/build-scripts",
     "/wasm-micro-runtime/CMakeLists.txt",
@@ -31,6 +33,7 @@ cc = "1.2"
 cmake = "0.1"
 
 [features]
+interpreter = []
 custom-section = []
 dump-call-stack = []
 esp-idf = []
