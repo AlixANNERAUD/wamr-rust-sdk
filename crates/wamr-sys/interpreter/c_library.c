@@ -175,6 +175,8 @@ vsnprintf(char *buffer, size_t capacity, const char *format, va_list arguments)
         char conversion = *format++;
         if (conversion == 's' && length == ordinary && width == 0) {
             const char *text = va_arg(values, const char *);
+            if (!text)
+                text = "(null)";
             while (*text && destination.length <= INT_MAX)
                 append(&destination, *text++);
             continue;
