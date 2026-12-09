@@ -133,6 +133,9 @@ append(struct output *destination, char value)
     destination->length++;
 }
 
+/* WAMR diagnostics use strings, characters, pointers and integers. The
+ * integer formats allow a field width of at most 32 with space or zero padding.
+ * Return -1 for an unsupported format. */
 int
 vsnprintf(char *buffer, size_t capacity, const char *format, va_list arguments)
 {

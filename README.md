@@ -210,12 +210,28 @@ interpreter, ahead-of-time compilation, SIMD, guest threads and built-in WASI.
 It uses software bounds checks and reserves each guest's linear memory limit
 in a contiguous allocation. The module retains its source until unload.
 
-The profile builds on x86-64 and AArch64 GNU/Linux and supports the
-`xtensa-esp32-none-elf` and `thumbv7em-none-eabihf` bare-metal targets. Place the
-corresponding GCC and newlib toolchain on the path or set `WAMR_C_COMPILER`.
-Bare-metal linkers must provide `_stack_end` for the stack that runs guest
-calls. The interpreter profile supplies allocator callbacks and uses the
-embedding program's Rust global allocator.
+The profile uses clang on native x86-64 and AArch64 GNU/Linux and on
+bare-metal ESP32, ESP32-S3 and Thumb targets with the hard-float ABI.
+Set `WAMR_C_COMPILER` to an upstream clang executable if `clang` is
+unavailable on the path. On Xtensa, set `WAMR_ESP_CLANG` to the Espressif
+clang executable. The ESP32 build uses the PSRAM cache workaround.
+For Cortex-M4F, set the target CPU and ABI flags explicitly.
+
+```sh
+export WAMR_CPU_FLAGS="-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard"
+```
+
+The bare-metal link needs Rust's `compiler_builtins` and the embedding
+program's global allocator. The linker must provide `_stack_end` for the
+stack that runs guest calls. The profile uses private names for its C library
+routines, including math and diagnostics. Assertions and aborts call the Rust
+panic handler.
+
+For cross-language ThinLTO, set `WAMR_THIN_LTO=1`, enable
+`-Clinker-plugin-lto` for Rust and select a linker that supports the target
+and the LLVM bitcode produced by both compilers. On the classic ESP32, give
+the linker backend `-mfix-esp32-psram-cache-issue` and
+`-mfix-esp32-psram-cache-strategy=memw` as LLVM options.
 
 Declare your native imports in static `HostModule<T>` tables and create a
 `Runtime<T>` for them. Several runtimes, modules and instances can be live. A
