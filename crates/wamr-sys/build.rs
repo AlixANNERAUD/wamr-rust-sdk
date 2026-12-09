@@ -7,7 +7,12 @@ extern crate bindgen;
 extern crate cmake;
 
 use cmake::Config;
-use std::{env, path::Path, path::PathBuf};
+use std::{
+    env,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
+    path::PathBuf,
+};
 
 const LLVM_LIBRARIES: &[&str] = &[
     // keep alphabet order
@@ -336,7 +341,9 @@ fn build_interpreter(wamr_root: &Path) {
             .define("WAMR_CPU_FLAGS", cpu_flags);
     }
     let output = configuration
-        .out_dir(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("interpreter"))
+        .out_dir(
+            PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(build_directory_name(&compiler)),
+        )
         .define("WAMR_THIN_LTO", if thin_lto { "1" } else { "0" })
         .build_target("wamr_interpreter")
         .build();
@@ -347,4 +354,17 @@ fn build_interpreter(wamr_root: &Path) {
         println!("cargo:rustc-link-lib=m");
         println!("cargo:rustc-link-lib=pthread");
     }
+}
+
+/// CMake discards its cache, including the definitions given to it, when the
+/// compiler changes. Give each compiler a separate build directory.
+fn build_directory_name(compiler: &str) -> String {
+    let version = std::process::Command::new(compiler)
+        .arg("--version")
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run the C compiler {compiler}: {error}"));
+    let mut identity = DefaultHasher::new();
+    compiler.hash(&mut identity);
+    version.stdout.hash(&mut identity);
+    format!("interpreter-{:016x}", identity.finish())
 }
