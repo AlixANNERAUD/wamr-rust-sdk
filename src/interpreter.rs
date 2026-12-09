@@ -1,29 +1,42 @@
 //! Run a WebAssembly command with the classic interpreter and Rust allocator.
 
 mod allocation;
+mod data;
 mod host;
 
-use alloc::{boxed::Box, ffi::CString, string::String, vec::Vec};
+use alloc::{ffi::CString, string::String, vec::Vec};
 use core::{ffi::CStr, fmt, marker::PhantomData, num::NonZeroU32, ptr::null_mut};
+use data::HostData;
 use portable_atomic::{AtomicBool, Ordering};
 use wamr_sys::interpreter as raw;
 
 pub use host::{Arguments, Caller, HostFunction, HostModule, Parameter};
 
-static IN_USE: AtomicBool = AtomicBool::new(false);
 const ERROR_CAPACITY: u32 = 256;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
-    Busy,
     Initialization,
     Registration,
     SourceSize,
     Load(String),
+    /// A function import has no host function with its name and type.
     UnlinkedImport,
+    /// The module imports a memory, a table or a global.
+    UnsupportedImport,
     Instantiation(String),
+    /// The memory declares no maximum, and the host gave none.
+    UnboundedMemory,
+    /// The host maximum is below the initial size the memory declares.
+    MaximumBelowInitialMemory,
     ExecutionEnvironment,
+    /// The export is missing or is not a function of type `() -> ()`.
     InvalidCommand,
+    /// A call is suspended. Resume it, or drop the instance.
+    Suspended,
+    /// There is no suspended call to resume.
+    NotSuspended,
     Trap(String),
 }
 
@@ -40,45 +53,99 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-/// Owns the interpreter and its native symbols. Only one runtime can be live.
+/// Serializes the writes to the global state of the interpreter: its user count
+/// and its registry of native symbols.
+static GLOBAL_LOCKED: AtomicBool = AtomicBool::new(false);
+
+struct GlobalLock;
+
+impl GlobalLock {
+    fn acquire() -> Self {
+        while GLOBAL_LOCKED.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for GlobalLock {
+    fn drop(&mut self) {
+        GLOBAL_LOCKED.store(false, Ordering::Release);
+    }
+}
+
+/// The native symbols of one host module, registered while this value lives.
+struct Registration {
+    name: &'static CStr,
+    symbols: Vec<raw::NativeSymbol>,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        // SAFETY: This array is registered under this name, and the owner holds the lock.
+        unsafe {
+            raw::wasm_runtime_unregister_natives(self.name.as_ptr(), self.symbols.as_mut_ptr())
+        };
+    }
+}
+
+/// A set of host imports for the shared interpreter.
 ///
-/// The runtime and its instances stay on the thread that created them.
+/// Several runtimes can be live. The first one initializes the interpreter and
+/// the last one destroys it. A runtime links its modules to its own imports
+/// only, so two runtimes can give one import name different functions and data
+/// types.
+///
+/// Each instance has its own memory, host data, budget and suspended call.
+/// Instances can be suspended at the same time and resumed in any order.
+///
+/// A runtime, its modules and its instances stay on the thread that created
+/// them. [`Runtime::new`], [`Runtime::load`] and the drop of a runtime take a
+/// spin lock. No guest code and no host import runs under it. Do not use these
+/// operations in a context that can preempt another user of them on the same
+/// core, such as an interrupt handler.
 pub struct Runtime<T: 'static> {
-    symbols: Vec<Vec<raw::NativeSymbol>>,
+    imports: &'static [HostModule<T>],
     signatures: Vec<CString>,
-    marker: PhantomData<fn(&mut T)>,
+    marker: PhantomData<*mut T>,
 }
 
 impl<T> Runtime<T> {
-    pub fn new(modules: &'static [HostModule<T>]) -> Result<Self, Error> {
-        if IN_USE.swap(true, Ordering::Acquire) {
-            return Err(Error::Busy);
-        }
-        // SAFETY: The exclusive runtime flag covers initialization through destruction.
+    pub fn new(imports: &'static [HostModule<T>]) -> Result<Self, Error> {
+        let signatures = imports
+            .iter()
+            .flat_map(|module| module.functions)
+            .map(HostFunction::signature)
+            .collect();
+        let _lock = GlobalLock::acquire();
+        // SAFETY: The lock serializes this with destruction. The interpreter counts its users.
         if !unsafe { raw::wamr_sdk_initialize() } {
-            IN_USE.store(false, Ordering::Release);
             return Err(Error::Initialization);
         }
-        let mut runtime = Self {
-            symbols: Vec::new(),
-            signatures: Vec::new(),
+        Ok(Self {
+            imports,
+            signatures,
             marker: PhantomData,
-        };
-        for module in modules {
-            let mut symbols = Vec::new();
-            for function in module.functions {
-                let signature = function.signature();
-                symbols.push(function.symbol(&signature));
-                runtime.signatures.push(signature);
-            }
+        })
+    }
+
+    /// Registers the imports. The caller must hold the lock until the result drops.
+    fn register(&self) -> Result<Vec<Registration>, Error> {
+        let mut signatures = self.signatures.iter();
+        let mut registrations = Vec::with_capacity(self.imports.len());
+        for module in self.imports {
+            let mut symbols: Vec<_> = module
+                .functions
+                .iter()
+                .zip(signatures.by_ref())
+                .map(|(function, signature)| function.symbol(signature))
+                .collect();
             if symbols.is_empty() {
                 continue;
             }
             let count = u32::try_from(symbols.len()).map_err(|_| Error::Registration)?;
-            runtime.symbols.push(symbols);
-            let symbols = runtime.symbols.last_mut().unwrap();
-            // SAFETY: WAMR may sort this array. The runtime keeps the names, signatures,
-            // attachments, and array alive until it destroys the registry.
+            // SAFETY: WAMR may sort this array. The registration keeps it until it
+            // unregisters it. The module name and the signatures outlive the module.
             if !unsafe {
                 raw::wasm_runtime_register_natives_raw(
                     module.name.as_ptr(),
@@ -88,22 +155,32 @@ impl<T> Runtime<T> {
             } {
                 return Err(Error::Registration);
             }
+            registrations.push(Registration {
+                name: module.name,
+                symbols,
+            });
         }
-        Ok(runtime)
+        Ok(registrations)
     }
 
     pub fn load(&self, mut source: Vec<u8>) -> Result<Module<'_, T>, Error> {
         let size = u32::try_from(source.len()).map_err(|_| Error::SourceSize)?;
         let mut error = [0; ERROR_CAPACITY as usize];
-        // SAFETY: The interpreter validates and may edit the source. It keeps references
-        // into the source until unload, so the returned module owns the source.
-        let module = unsafe {
-            raw::wasm_runtime_load(
-                source.as_mut_ptr(),
-                size,
-                error.as_mut_ptr(),
-                ERROR_CAPACITY,
-            )
+        let module = {
+            // The interpreter links the imports while it loads. The symbols of this
+            // runtime are the only ones registered during that time.
+            let _lock = GlobalLock::acquire();
+            let _registrations = self.register()?;
+            // SAFETY: The interpreter validates and may edit the source. It keeps
+            // references into the source until unload, so the module owns the source.
+            unsafe {
+                raw::wasm_runtime_load(
+                    source.as_mut_ptr(),
+                    size,
+                    error.as_mut_ptr(),
+                    ERROR_CAPACITY,
+                )
+            }
         };
         if module.is_null() {
             return Err(Error::Load(error_message(&error)));
@@ -113,19 +190,21 @@ impl<T> Runtime<T> {
             _source: source,
             _runtime: self,
         };
-        // SAFETY: The loaded module is live and the native registry is unchanged.
-        if !unsafe { raw::wamr_sdk_imports_linked(module) } {
-            return Err(Error::UnlinkedImport);
+        // SAFETY: The loaded module is live.
+        match unsafe { raw::wamr_sdk_check_imports(module) } {
+            raw::IMPORTS_LINKED => Ok(loaded),
+            raw::IMPORTS_UNSUPPORTED => Err(Error::UnsupportedImport),
+            _ => Err(Error::UnlinkedImport),
         }
-        Ok(loaded)
     }
 }
 
 impl<T> Drop for Runtime<T> {
     fn drop(&mut self) {
-        // SAFETY: All modules and instances borrow the runtime and have already dropped.
+        let _lock = GlobalLock::acquire();
+        // SAFETY: The modules and instances of this runtime borrow it and have dropped.
+        // The interpreter destroys its state when the last user leaves.
         unsafe { raw::wasm_runtime_destroy() };
-        IN_USE.store(false, Ordering::Release);
     }
 }
 
@@ -137,19 +216,42 @@ pub struct Module<'runtime, T: 'static> {
 
 impl<'runtime, T> Module<'runtime, T> {
     /// Set the maximum in guest pages. Pass zero to use the module's maximum.
+    ///
+    /// The instance reserves its whole maximum. A zero maximum therefore returns
+    /// [`Error::UnboundedMemory`] if the memory of the module declares none.
+    /// A nonzero maximum below the initial size of the memory returns
+    /// [`Error::MaximumBelowInitialMemory`]: the runtime would otherwise raise
+    /// the maximum to the initial size. The unit is the page size of the
+    /// memory, so one byte for a memory with `(pagesize 1)`.
     pub fn instantiate(
         &self,
         data: T,
         stack_size: NonZeroU32,
         maximum_pages: u32,
     ) -> Result<Instance<'_, 'runtime, T>, Error> {
-        let mut data = Box::new(data);
+        // SAFETY: The module is live.
+        if maximum_pages == 0 && !unsafe { raw::wamr_sdk_memory_has_maximum(self.module) } {
+            return Err(Error::UnboundedMemory);
+        }
+        if maximum_pages != 0 {
+            // SAFETY: The module is live.
+            let (initial, page) = unsafe {
+                (
+                    raw::wamr_sdk_memory_initial_bytes(self.module),
+                    raw::wamr_sdk_memory_declared_page_bytes(self.module),
+                )
+            };
+            if u64::from(maximum_pages) * u64::from(page) < initial {
+                return Err(Error::MaximumBelowInitialMemory);
+            }
+        }
+        let data = HostData::new(data);
         let mut error = [0; ERROR_CAPACITY as usize];
-        // SAFETY: The boxed data stays at this address until deinstantiation.
+        // SAFETY: The data stays at this address until after deinstantiation.
         let instance = unsafe {
             raw::wamr_sdk_instantiate(
                 self.module,
-                (&mut *data as *mut T).cast(),
+                data.pointer(),
                 stack_size.get(),
                 maximum_pages,
                 error.as_mut_ptr(),
@@ -186,7 +288,7 @@ impl<T> Drop for Module<'_, T> {
 pub struct Instance<'module, 'runtime, T: 'static> {
     instance: raw::Instance,
     execution: raw::Execution,
-    data: Box<T>,
+    data: HostData<T>,
     suspended: bool,
     _module: &'module Module<'runtime, T>,
 }
@@ -199,21 +301,52 @@ pub enum Call {
 
 impl<T> Instance<'_, '_, T> {
     pub fn data(&self) -> &T {
-        &self.data
+        self.data.get()
     }
 
     pub fn data_mut(&mut self) -> &mut T {
-        &mut self.data
+        self.data.get_mut()
     }
 
     pub fn data_and_memory(&mut self) -> Option<(&mut T, &mut [u8])> {
         // SAFETY: The instance is exclusively borrowed and guest code is not running.
         let memory = unsafe { host::memory(self.instance) }?;
-        Some((&mut self.data, memory))
+        Some((self.data.get_mut(), memory))
+    }
+
+    /// Sets the lowest address of the native stack that the next calls and
+    /// resumes of this instance may use. A null pointer restores the default.
+    ///
+    /// The interpreter compares the native stack with this address when it
+    /// enters the guest and before each host import. A deeper stack traps with
+    /// a native stack overflow. The default is the boundary of the platform:
+    /// the stack of the current thread on Linux, and the `_stack_end` symbol on
+    /// bare-metal targets. A host that runs guests on other stacks, such as
+    /// task stacks, must set the boundary of the stack that runs them.
+    ///
+    /// The interpreter adds no margin to this address. Include room for the
+    /// interpreter and for the deepest host import.
+    ///
+    /// A start function runs during [`Module::instantiate`], with the default.
+    ///
+    /// # Safety
+    ///
+    /// Unless it is null, the boundary must belong to the stack that runs each
+    /// following call and resume. It must lie above the end of that stack by
+    /// at least the stack that the interpreter and the deepest host import use
+    /// after the check. A lower boundary lets the stack overflow undetected.
+    pub unsafe fn set_native_stack_boundary(&mut self, boundary: *const u8) {
+        // SAFETY: The environment is live. The interpreter only compares the address.
+        unsafe { raw::wasm_runtime_set_native_stack_boundary(self.execution, boundary.cast_mut()) };
     }
 
     /// Calls an exported function with type `() -> ()`.
+    ///
+    /// Returns [`Error::Suspended`] and keeps the suspended call if there is one.
     pub fn call(&mut self, name: &CStr, budget: NonZeroU32) -> Result<Call, Error> {
+        if self.suspended {
+            return Err(Error::Suspended);
+        }
         // SAFETY: The function is used only with this instance.
         let function = unsafe { raw::wamr_sdk_find_command(self.instance, name.as_ptr()) };
         if function.is_null() {
@@ -226,9 +359,10 @@ impl<T> Instance<'_, '_, T> {
         self.finish_call(success)
     }
 
+    /// Continues the suspended call.
     pub fn resume(&mut self, budget: NonZeroU32) -> Result<Call, Error> {
         if !self.suspended {
-            return Err(Error::InvalidCommand);
+            return Err(Error::NotSuspended);
         }
         self.set_budget(budget);
         // SAFETY: The environment suspended a command with no parameters or results.
@@ -265,6 +399,7 @@ impl<T> Instance<'_, '_, T> {
 impl<T> Drop for Instance<'_, '_, T> {
     fn drop(&mut self) {
         // SAFETY: The execution refers to the instance, which refers to the module and data.
+        // The data field drops after this.
         unsafe {
             raw::wasm_runtime_destroy_exec_env(self.execution);
             raw::wasm_runtime_deinstantiate(self.instance);
@@ -283,92 +418,4 @@ fn error_message(error: &[core::ffi::c_char]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use core::num::NonZeroU32;
-
-    #[test]
-    fn native_pause_keeps_results_and_fixed_memory_keeps_its_address() {
-        static IMPORTS: &[HostModule<u32>] = &[HostModule {
-            name: c"host",
-            functions: &[HostFunction::new(
-                c"wait",
-                &[Parameter::I32, Parameter::I64],
-                true,
-                wait,
-            )],
-        }];
-
-        fn wait(mut caller: Caller<'_, u32>, arguments: Arguments<'_>) -> i32 {
-            assert_eq!(arguments.i32(0), Some(7));
-            assert_eq!(arguments.i64(1), Some(9));
-            let (calls, memory) = caller.data_and_memory().unwrap();
-            assert!(memory.get(65_536).is_none());
-            *calls += 1;
-            caller.suspend();
-            45
-        }
-
-        let source = wat::parse_str(
-            r#"(module
-            (import "host" "wait" (func $wait (param i32 i64) (result i32)))
-            (memory 1 4)
-            (func (export "_start")
-                (i32.store (i32.const 16) (call $wait (i32.const 7) (i64.const 9)))
-                (if (i32.ne (memory.grow (i32.const 1)) (i32.const 1)) (then unreachable))
-                (if (i32.ne (memory.grow (i32.const 1)) (i32.const -1)) (then unreachable)))
-            (func (export "trap") unreachable)
-        )"#,
-        )
-        .unwrap();
-        let runtime = Runtime::new(IMPORTS).unwrap();
-        assert!(matches!(Runtime::<()>::new(&[]), Err(Error::Busy)));
-        let module = runtime.load(source).unwrap();
-        let mut instance = module
-            .instantiate(0, NonZeroU32::new(12 * 1024).unwrap(), 2)
-            .unwrap();
-        let address = instance.data_and_memory().unwrap().1.as_ptr();
-        let budget = NonZeroU32::new(100).unwrap();
-        assert_eq!(instance.call(c"_start", budget).unwrap(), Call::Suspended);
-        assert_eq!(*instance.data(), 1);
-        assert_eq!(&instance.data_and_memory().unwrap().1[16..20], &[0; 4]);
-        assert_eq!(instance.resume(budget).unwrap(), Call::Complete);
-        let memory = instance.data_and_memory().unwrap().1;
-        assert_eq!(memory.as_ptr(), address);
-        assert_eq!(memory.len(), 2 * 65_536);
-        assert_eq!(&memory[16..20], &45u32.to_le_bytes());
-        assert_eq!(memory[65_536], 0);
-        assert!(matches!(
-            instance.call(c"trap", budget),
-            Err(Error::Trap(_))
-        ));
-
-        let source = wat::parse_str(
-            r#"(module
-            (memory 3 19 (pagesize 1))
-            (func (export "_start")
-                (if (i32.ne (memory.grow (i32.const 5)) (i32.const 3)) (then unreachable)))
-            (func (export "trap") (drop (i32.load8_u (i32.const 8))))
-        )"#,
-        )
-        .unwrap();
-        let byte_module = runtime.load(source).unwrap();
-        let mut byte_instance = byte_module
-            .instantiate(0, NonZeroU32::new(12 * 1024).unwrap(), 9)
-            .unwrap();
-        let memory = byte_instance.data_and_memory().unwrap().1;
-        assert_eq!(memory.len(), 3);
-        let address = memory.as_ptr();
-        assert_eq!(
-            byte_instance.call(c"_start", budget).unwrap(),
-            Call::Complete
-        );
-        let memory = byte_instance.data_and_memory().unwrap().1;
-        assert_eq!(memory, &[0; 8]);
-        assert_eq!(memory.as_ptr(), address);
-        assert!(matches!(
-            byte_instance.call(c"trap", budget),
-            Err(Error::Trap(_))
-        ));
-    }
-}
+mod tests;

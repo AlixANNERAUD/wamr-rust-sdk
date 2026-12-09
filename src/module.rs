@@ -6,10 +6,8 @@
 //! .wasm compiled, in-memory representation
 //! get one via `Module::from_file()` or `Module::from_buf()`
 
-use crate::{
-    helper::error_buf_to_string, helper::DEFAULT_ERROR_BUF_SIZE, runtime::Runtime,
-    wasi_context::WasiCtx, RuntimeError,
-};
+use super::helper::{error_buf_to_string, DEFAULT_ERROR_BUF_SIZE};
+use crate::{runtime::Runtime, wasi_context::WasiCtx, RuntimeError};
 use core::marker::PhantomData;
 use std::{
     ffi::{c_char, CString},
@@ -200,8 +198,9 @@ impl Drop for Module<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::helper::cstr_to_string;
     use super::*;
-    use crate::{helper::cstr_to_string, runtime::Runtime, wasi_context::WasiCtxBuilder};
+    use crate::{runtime::Runtime, wasi_context::WasiCtxBuilder};
     use std::path::PathBuf;
     use wamr_sys::wasm_runtime_get_module_name;
 

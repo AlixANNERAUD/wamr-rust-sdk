@@ -45,7 +45,7 @@ jobs:
           submodules: true
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.97
         with:
           components: clippy
 
@@ -83,7 +83,7 @@ jobs:
           submodules: true
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.97
 
       - name: Cache Rust dependencies
         uses: actions/cache@v5

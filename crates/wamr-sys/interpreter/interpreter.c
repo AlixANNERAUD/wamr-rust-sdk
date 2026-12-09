@@ -1,4 +1,13 @@
 #include "wasm_export.h"
+/* The public interface does not tell whether a memory declares a maximum. */
+#include "wasm.h"
+
+/* allocation.rs aligns every allocation to this. It must cover max_align_t,
+   which C99 does not declare, so check its two members. */
+#define ALLOCATION_ALIGNMENT (sizeof(void *) == 8 ? 16 : 8)
+_Static_assert(__alignof__(long long) <= ALLOCATION_ALIGNMENT
+                   && __alignof__(long double) <= ALLOCATION_ALIGNMENT,
+               "the allocator alignment is smaller than max_align_t");
 
 extern void *wamr_sdk_allocate(bool linear, unsigned int size);
 extern void *wamr_sdk_resize(bool linear, void *pointer, unsigned int size);
@@ -36,19 +45,58 @@ wamr_sdk_initialize(void)
     return wasm_runtime_full_init(&options);
 }
 
-bool
-wamr_sdk_imports_linked(wasm_module_t module)
+/* The results match the `IMPORTS_` constants of the Rust bindings. */
+uint32_t
+wamr_sdk_check_imports(wasm_module_t module)
 {
     int32_t count = wasm_runtime_get_import_count(module);
     if (count < 0)
-        return false;
+        return 1;
     for (int32_t index = 0; index < count; ++index) {
         wasm_import_t import = { 0 };
         wasm_runtime_get_import_type(module, index, &import);
-        if (import.kind != WASM_IMPORT_EXPORT_KIND_FUNC || !import.linked)
-            return false;
+        if (import.kind != WASM_IMPORT_EXPORT_KIND_FUNC)
+            return 2;
+        /* A native signature matches only the first result. The interpreter
+           drops three result cells or more, which corrupts the guest stack. */
+        if (!import.linked
+            || wasm_func_type_get_result_count(import.u.func_type) > 1)
+            return 1;
     }
-    return true;
+    return 0;
+}
+
+bool
+wamr_sdk_memory_has_maximum(wasm_module_t module)
+{
+    const WASMModule *bytecode = (const WASMModule *)module;
+    return bytecode->memory_count == 0
+           || (bytecode->memories[0].flags & MAX_PAGE_COUNT_FLAG) != 0;
+}
+
+/* The loader merges the pages of a memory that cannot grow into one page,
+ * so compare sizes in bytes. A memory without a custom page size declared
+ * 64 KiB pages. */
+uint64_t
+wamr_sdk_memory_initial_bytes(wasm_module_t module)
+{
+    const WASMModule *bytecode = (const WASMModule *)module;
+    if (bytecode->memory_count == 0)
+        return 0;
+    const WASMMemory *memory = &bytecode->memories[0];
+    return (uint64_t)memory->num_bytes_per_page * memory->init_page_count;
+}
+
+uint32_t
+wamr_sdk_memory_declared_page_bytes(wasm_module_t module)
+{
+    const WASMModule *bytecode = (const WASMModule *)module;
+    if (bytecode->memory_count == 0)
+        return DEFAULT_NUM_BYTES_PER_PAGE;
+    const WASMMemory *memory = &bytecode->memories[0];
+    return (memory->flags & CUSTOM_PAGE_SIZE_FLAG) != 0
+               ? memory->num_bytes_per_page
+               : DEFAULT_NUM_BYTES_PER_PAGE;
 }
 
 wasm_module_inst_t

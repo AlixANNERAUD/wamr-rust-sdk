@@ -217,14 +217,32 @@ Bare-metal linkers must provide `_stack_end` for the stack that runs guest
 calls. The interpreter profile supplies allocator callbacks and uses the
 embedding program's Rust global allocator.
 
-Create one `Runtime<T>` and declare your native imports in static
-`HostModule<T>` tables. Imports receive an exclusive `Caller<T>` and scalar
-arguments. `Caller::data_and_memory` borrows the instance's host data and
-the current linear memory together. Use bounds-checked slice operations to
-read and write guest ranges.
+Declare your native imports in static `HostModule<T>` tables and create a
+`Runtime<T>` for them. Several runtimes, modules and instances can be live. A
+runtime links its modules to its own imports only. Imports receive an exclusive
+`Caller<T>` and scalar arguments. `Caller::data_and_memory` borrows the
+instance's host data and the current linear memory together. Use bounds-checked
+slice operations to read and write guest ranges. A panic in an import aborts,
+because it cannot unwind into the interpreter.
+
+A runtime, its modules and its instances stay on the thread that created them.
+`Runtime::new`, `Runtime::load` and the drop of a runtime take a spin lock. Do
+not use them in a context that can preempt another user of them on the same
+core.
+
+A memory needs a maximum: declared by the module, or given to
+`Module::instantiate`. Only functions can be imported. The profile supports
+little-endian targets and requires Rust 1.97.
 
 `Instance::call` runs an exported command with a nonzero instruction budget.
 After `Call::Suspended`, use `Instance::resume` to continue the same
 invocation. A host import can request suspension with `Caller::suspend`.
 The import returns before suspension and the interpreter preserves its
-return value. Drop the instance to cancel a suspended call.
+return value. Each instance has its own suspended call, so a host can suspend
+several instances and resume them in any order. `Instance::call` returns an
+error while a call is suspended. Drop the instance to cancel a suspended call.
+
+A host that runs guests on its own stacks, such as task stacks, must call
+`Instance::set_native_stack_boundary` before it calls or resumes them. Start
+functions run during instantiation, without a budget and with the default
+stack boundary.

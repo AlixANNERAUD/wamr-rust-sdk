@@ -2,6 +2,11 @@ use alloc::{ffi::CString, vec::Vec};
 use core::{ffi::CStr, ptr::NonNull, slice};
 use wamr_sys::interpreter as raw;
 
+// A native argument is a 64-bit slot. The interpreter writes a 32-bit argument
+// at the start of its slot, which holds the low bits only on little-endian.
+#[cfg(target_endian = "big")]
+compile_error!("the interpreter profile supports little-endian targets only");
+
 #[derive(Clone, Copy)]
 pub enum Parameter {
     I32,
@@ -82,6 +87,10 @@ pub struct HostFunction<T> {
 impl<T> HostFunction<T> {
     /// Declare an import with scalar integer parameters and an optional i32 result.
     /// The callback result is ignored when the import has no result.
+    ///
+    /// A panic in the callback does not unwind into the interpreter: it aborts,
+    /// because the callback runs behind an `extern "C"` function. Use
+    /// [`Caller::trap`] to end the guest call.
     pub const fn new(
         name: &'static CStr,
         parameters: &'static [Parameter],
@@ -122,8 +131,9 @@ impl<T> HostFunction<T> {
 
 unsafe extern "C" fn call<T>(execution: raw::Execution, slots: *mut u64) {
     // SAFETY: WAMR calls this thunk with the attachment registered for the exact
-    // import signature and with the instance owned by Runtime<T>. The supported
-    // profile permits only synchronous imports and no guest threads or reentry.
+    // import signature. A module links only to the symbols of the Runtime<T> that
+    // loads it, so the data of its instances is a T. The supported profile permits
+    // only synchronous imports and no guest threads or reentry.
     unsafe {
         let attachment = raw::wasm_runtime_get_function_attachment(execution);
         let function = &*attachment.cast::<HostFunction<T>>();

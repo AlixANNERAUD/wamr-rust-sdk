@@ -16,12 +16,14 @@ resolver = "2"
 edition = "2021"
 license = "Apache-2.0 WITH LLVM-exception"
 authors = ["The WAMR Project Developers"]
+rust-version = "1.97"
 
 [package]
 name = "wamr-rust-sdk"
 description = "The Rust SDK of WAMR"
 license.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 repository = "https://github.com/bytecodealliance/wamr-rust-sdk"
 version = "1.0.0"
 readme = "README.md"

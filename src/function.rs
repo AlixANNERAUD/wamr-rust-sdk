@@ -17,9 +17,8 @@ use wamr_sys::{
     wasm_valkind_enum_WASM_V128,
 };
 
-use crate::{
-    helper::exception_to_string, instance::Instance, value::WasmValue, ExecError, RuntimeError,
-};
+use super::helper::exception_to_string;
+use crate::{instance::Instance, value::WasmValue, ExecError, RuntimeError};
 
 pub struct Function<'instance> {
     function: wasm_function_inst_t,

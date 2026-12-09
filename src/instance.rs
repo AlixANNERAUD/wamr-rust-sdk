@@ -15,10 +15,8 @@ use wamr_sys::{
     wasm_runtime_init_thread_env, wasm_runtime_instantiate,
 };
 
-use crate::{
-    helper::error_buf_to_string, helper::DEFAULT_ERROR_BUF_SIZE, module::Module, runtime::Runtime,
-    RuntimeError,
-};
+use super::helper::{error_buf_to_string, DEFAULT_ERROR_BUF_SIZE};
+use crate::{module::Module, runtime::Runtime, RuntimeError};
 
 #[derive(Debug)]
 pub struct Instance<'module> {

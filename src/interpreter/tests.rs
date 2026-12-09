@@ -1,0 +1,646 @@
+extern crate std;
+
+use super::*;
+use alloc::{vec, vec::Vec};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+const STACK_SIZE: NonZeroU32 = NonZeroU32::new(12 * 1024).unwrap();
+const BUDGET: NonZeroU32 = NonZeroU32::new(100).unwrap();
+
+/// The interpreter keeps global state, so the tests that use it run one at a time.
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn parse(text: &str) -> Vec<u8> {
+    wat::parse_str(text).unwrap()
+}
+
+static WAIT: &[HostModule<u32>] = &[HostModule {
+    name: c"host",
+    functions: &[HostFunction::new(
+        c"wait",
+        &[Parameter::I32, Parameter::I64],
+        true,
+        wait,
+    )],
+}];
+
+fn wait(mut caller: Caller<'_, u32>, arguments: Arguments<'_>) -> i32 {
+    assert_eq!(arguments.i32(0), Some(7));
+    assert_eq!(arguments.i64(1), Some(9));
+    *caller.data_mut() += 1;
+    caller.suspend();
+    45
+}
+
+/// Records the extent of the memory at each call, then suspends.
+static PAUSE: &[HostModule<Vec<usize>>] = &[HostModule {
+    name: c"host",
+    functions: &[HostFunction::new(c"pause", &[], false, pause)],
+}];
+
+fn pause(mut caller: Caller<'_, Vec<usize>>, _: Arguments<'_>) -> i32 {
+    let (lengths, memory) = caller.data_and_memory().unwrap();
+    lengths.push(memory.len());
+    caller.suspend();
+    0
+}
+
+#[test]
+fn resume_continues_after_a_suspending_import_with_its_result() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "wait" (func $wait (param i32 i64) (result i32)))
+            (memory 1 1)
+            (func (export "_start")
+                (i32.store (i32.const 16) (call $wait (i32.const 7) (i64.const 9))))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(0, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(*instance.data(), 1);
+    assert_eq!(&instance.data_and_memory().unwrap().1[16..20], &[0; 4]);
+    assert_eq!(instance.resume(BUDGET).unwrap(), Call::Complete);
+    assert_eq!(
+        &instance.data_and_memory().unwrap().1[16..20],
+        &45u32.to_le_bytes()
+    );
+}
+
+#[test]
+fn fixed_memory_keeps_its_address_and_stops_at_the_host_limit() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (memory 1 4)
+            (func (export "_start")
+                (if (i32.ne (memory.grow (i32.const 1)) (i32.const 1)) (then unreachable))
+                (if (i32.ne (memory.grow (i32.const 1)) (i32.const -1)) (then unreachable)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 2).unwrap();
+    let memory = instance.data_and_memory().unwrap().1;
+    assert_eq!(memory.len(), 65_536);
+    let address = memory.as_ptr();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    let memory = instance.data_and_memory().unwrap().1;
+    assert_eq!(memory.as_ptr(), address);
+    assert_eq!(memory.len(), 2 * 65_536);
+    assert_eq!(memory[65_536], 0);
+}
+
+#[test]
+fn byte_page_memory_stops_at_the_host_limit() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (memory 3 19 (pagesize 1))
+            (func (export "_start")
+                (if (i32.ne (memory.grow (i32.const 5)) (i32.const 3)) (then unreachable)))
+            (func (export "read_out_of_bounds") (drop (i32.load8_u (i32.const 8))))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 9).unwrap();
+    let memory = instance.data_and_memory().unwrap().1;
+    assert_eq!(memory.len(), 3);
+    let address = memory.as_ptr();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    let memory = instance.data_and_memory().unwrap().1;
+    assert_eq!(memory, &[0; 8]);
+    assert_eq!(memory.as_ptr(), address);
+    assert!(matches!(
+        instance.call(c"read_out_of_bounds", BUDGET),
+        Err(Error::Trap(_))
+    ));
+}
+
+#[test]
+fn byte_page_memory_grows_between_suspensions_up_to_its_maximum() {
+    let _serial = serial();
+    let runtime = Runtime::new(PAUSE).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "pause" (func $pause))
+            (memory 4 20 (pagesize 1))
+            (func (export "_start")
+                (if (i32.ne (memory.grow (i32.const 12)) (i32.const 4)) (then unreachable))
+                (i32.store8 (i32.const 15) (i32.const 1))
+                (call $pause)
+                (if (i32.ne (memory.grow (i32.const 4)) (i32.const 16)) (then unreachable))
+                (call $pause)
+                (if (i32.ne (memory.grow (i32.const 1)) (i32.const -1)) (then unreachable)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(vec![], STACK_SIZE, 0).unwrap();
+    let address = instance.data_and_memory().unwrap().1.as_ptr();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(instance.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(instance.resume(BUDGET).unwrap(), Call::Complete);
+    let (lengths, memory) = instance.data_and_memory().unwrap();
+    assert_eq!(lengths, &[16, 20]);
+    assert_eq!(memory.len(), 20);
+    assert_eq!(memory[15], 1);
+    assert_eq!(memory.as_ptr(), address);
+}
+
+#[test]
+fn the_budget_suspends_a_loop_that_calls_no_import() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (memory 1 1)
+            (func (export "_start") (local $count i32)
+                (loop $again
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                    (br_if $again (i32.lt_u (local.get $count) (i32.const 1000))))
+                (i32.store (i32.const 0) (local.get $count)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    let mut call = instance.call(c"_start", BUDGET).unwrap();
+    let mut suspensions = 0;
+    while call == Call::Suspended {
+        suspensions += 1;
+        assert!(suspensions < 1000);
+        call = instance.resume(BUDGET).unwrap();
+    }
+    assert!(suspensions > 1);
+    assert_eq!(
+        &instance.data_and_memory().unwrap().1[..4],
+        &1000u32.to_le_bytes()
+    );
+}
+
+#[test]
+fn a_guest_trap_is_an_error() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(r#"(module (func (export "_start") unreachable))"#))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    assert!(matches!(
+        instance.call(c"_start", BUDGET),
+        Err(Error::Trap(message)) if message.contains("unreachable")
+    ));
+}
+
+#[test]
+fn a_caller_trap_ends_the_call_with_its_message() {
+    static DENY: &[HostModule<()>] = &[HostModule {
+        name: c"host",
+        functions: &[HostFunction::new(c"deny", &[], false, deny)],
+    }];
+
+    fn deny(mut caller: Caller<'_, ()>, _: Arguments<'_>) -> i32 {
+        caller.trap(c"denied by the host");
+        0
+    }
+
+    let _serial = serial();
+    let runtime = Runtime::new(DENY).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "deny" (func $deny))
+            (memory 1 1)
+            (func (export "_start")
+                (call $deny)
+                (i32.store (i32.const 0) (i32.const 1)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    assert!(matches!(
+        instance.call(c"_start", BUDGET),
+        Err(Error::Trap(message)) if message.contains("denied by the host")
+    ));
+    assert_eq!(instance.data_and_memory().unwrap().1[0], 0);
+}
+
+#[test]
+fn the_host_and_an_import_share_the_data_between_calls() {
+    static ADD: &[HostModule<u32>] = &[HostModule {
+        name: c"host",
+        functions: &[HostFunction::new(c"add", &[], false, add)],
+    }];
+
+    fn add(mut caller: Caller<'_, u32>, _: Arguments<'_>) -> i32 {
+        *caller.data_mut() += 1;
+        0
+    }
+
+    let _serial = serial();
+    let runtime = Runtime::new(ADD).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "add" (func $add))
+            (func (export "_start") (call $add))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(10, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    *instance.data_mut() += 100;
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert_eq!(*instance.data(), 112);
+}
+
+#[test]
+fn a_call_while_suspended_keeps_the_suspended_call() {
+    let _serial = serial();
+    let runtime = Runtime::new(PAUSE).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "pause" (func $pause))
+            (memory 1 1)
+            (func (export "_start")
+                (call $pause)
+                (i32.store8 (i32.const 0) (i32.const 1)))
+            (func (export "other") (i32.store8 (i32.const 1) (i32.const 1)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(vec![], STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert!(matches!(
+        instance.call(c"other", BUDGET),
+        Err(Error::Suspended)
+    ));
+    assert_eq!(instance.resume(BUDGET).unwrap(), Call::Complete);
+    assert_eq!(&instance.data_and_memory().unwrap().1[..2], &[1, 0]);
+}
+
+#[test]
+fn resume_without_a_suspended_call_is_an_error() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(r#"(module (func (export "_start")))"#))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    assert!(matches!(instance.resume(BUDGET), Err(Error::NotSuspended)));
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert!(matches!(instance.resume(BUDGET), Err(Error::NotSuspended)));
+}
+
+#[test]
+fn a_missing_or_mistyped_export_is_an_invalid_command() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (func (export "parameter") (param i32))
+            (func (export "result") (result i32) (i32.const 0))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    for name in [c"missing", c"parameter", c"result"] {
+        assert!(matches!(
+            instance.call(name, BUDGET),
+            Err(Error::InvalidCommand)
+        ));
+    }
+}
+
+#[test]
+fn a_memory_without_a_maximum_needs_a_host_limit() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    for text in ["(module (memory 1))", "(module (memory 1 (pagesize 1)))"] {
+        let module = runtime.load(parse(text)).unwrap();
+        assert!(matches!(
+            module.instantiate((), STACK_SIZE, 0),
+            Err(Error::UnboundedMemory)
+        ));
+        assert!(module.instantiate((), STACK_SIZE, 2).is_ok());
+    }
+    for text in ["(module)", "(module (memory 1 2))"] {
+        let module = runtime.load(parse(text)).unwrap();
+        assert!(module.instantiate((), STACK_SIZE, 0).is_ok());
+    }
+}
+
+#[test]
+fn a_host_maximum_below_the_initial_memory_is_refused() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    for (text, below, enough) in [
+        ("(module (memory 3 4))", 2, 3),
+        (
+            "(module (memory 3 4) (func (drop (memory.grow (i32.const 1)))))",
+            2,
+            3,
+        ),
+        ("(module (memory 300 400 (pagesize 1)))", 299, 300),
+    ] {
+        let module = runtime.load(parse(text)).unwrap();
+        assert!(matches!(
+            module.instantiate((), STACK_SIZE, below),
+            Err(Error::MaximumBelowInitialMemory)
+        ));
+        assert!(module.instantiate((), STACK_SIZE, enough).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn an_unknown_function_import_is_unlinked() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    for text in [
+        r#"(module (import "host" "missing" (func)))"#,
+        r#"(module (import "other" "wait" (func (param i32 i64) (result i32))))"#,
+        r#"(module (import "host" "wait" (func (param i32))))"#,
+    ] {
+        assert!(matches!(
+            runtime.load(parse(text)),
+            Err(Error::UnlinkedImport)
+        ));
+    }
+}
+
+#[test]
+fn memory_table_and_global_imports_are_unsupported() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    for text in [
+        r#"(module (import "host" "memory" (memory 1 1)))"#,
+        r#"(module (import "host" "table" (table 1 funcref)))"#,
+        r#"(module (import "host" "global" (global i32)))"#,
+    ] {
+        let result = runtime.load(parse(text)).map(|_| ());
+        assert!(
+            matches!(result, Err(Error::UnsupportedImport)),
+            "{text}: {result:?}"
+        );
+    }
+}
+
+/// The host data of one guest in the tests that interleave guests.
+struct Guest {
+    offset: i32,
+    steps: Vec<i32>,
+}
+
+impl Guest {
+    fn new(offset: i32) -> Self {
+        Self {
+            offset,
+            steps: vec![],
+        }
+    }
+}
+
+static STEP: &[HostModule<Guest>] = &[HostModule {
+    name: c"host",
+    functions: &[HostFunction::new(c"step", &[Parameter::I32], true, step)],
+}];
+
+fn step(mut caller: Caller<'_, Guest>, arguments: Arguments<'_>) -> i32 {
+    let argument = arguments.i32(0).unwrap();
+    caller.data_mut().steps.push(argument);
+    caller.suspend();
+    caller.data().offset + argument
+}
+
+/// Suspends three times, once below a second WebAssembly frame, and keeps
+/// values in locals across the suspensions.
+const STEPS: &str = r#"(module
+    (import "host" "step" (func $step (param i32) (result i32)))
+    (memory 1 1)
+    (func $nested (param $base i32) (result i32) (local $kept i32)
+        (local.set $kept (i32.add (local.get $base) (i32.const 1000)))
+        (i32.add (local.get $kept) (call $step (i32.const 2))))
+    (func (export "_start") (local $first i32)
+        (local.set $first (call $step (i32.const 1)))
+        (i32.store (i32.const 0) (call $nested (local.get $first)))
+        (i32.store (i32.const 4) (call $step (i32.const 3))))
+)"#;
+
+fn word(instance: &mut Instance<'_, '_, Guest>, index: usize) -> u32 {
+    let memory = instance.data_and_memory().unwrap().1;
+    u32::from_le_bytes(memory[4 * index..][..4].try_into().unwrap())
+}
+
+#[test]
+fn two_suspended_instances_resume_in_turn() {
+    let _serial = serial();
+    // Two runtimes register the same imports.
+    let runtime_a = Runtime::new(STEP).unwrap();
+    let runtime_b = Runtime::new(STEP).unwrap();
+    let module_a = runtime_a.load(parse(STEPS)).unwrap();
+    let module_b = runtime_b.load(parse(STEPS)).unwrap();
+    let mut a = module_a
+        .instantiate(Guest::new(100), STACK_SIZE, 0)
+        .unwrap();
+    let mut b = module_b
+        .instantiate(Guest::new(200), STACK_SIZE, 0)
+        .unwrap();
+
+    assert_eq!(a.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(b.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(a.data().steps, [1]);
+    assert_eq!(b.data().steps, [1]);
+
+    assert_eq!(a.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(b.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(a.data().steps, [1, 2]);
+    assert_eq!(b.data().steps, [1, 2]);
+    assert_eq!((word(&mut a, 0), word(&mut b, 0)), (0, 0));
+
+    assert_eq!(a.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!((word(&mut a, 0), word(&mut b, 0)), (101 + 1000 + 102, 0));
+    assert_eq!(b.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(word(&mut b, 0), 201 + 1000 + 202);
+    assert_eq!(a.data().steps, [1, 2, 3]);
+    assert_eq!(b.data().steps, [1, 2, 3]);
+
+    assert_eq!(a.resume(BUDGET).unwrap(), Call::Complete);
+    assert_eq!((word(&mut a, 1), word(&mut b, 1)), (103, 0));
+    assert_eq!(b.resume(BUDGET).unwrap(), Call::Complete);
+    assert_eq!(word(&mut b, 1), 203);
+}
+
+#[test]
+fn instances_of_one_module_have_their_own_budget_and_memory() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (memory 1 1)
+            (func (export "_start") (local $count i32)
+                (loop $again
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                    (i32.store (i32.const 0) (local.get $count))
+                    (br_if $again (i32.lt_u (local.get $count) (i32.const 100)))))
+        )"#,
+        ))
+        .unwrap();
+    let mut slow = module.instantiate((), STACK_SIZE, 0).unwrap();
+    let mut fast = module.instantiate((), STACK_SIZE, 0).unwrap();
+    let small = NonZeroU32::new(50).unwrap();
+    let large = NonZeroU32::new(10_000).unwrap();
+
+    assert_eq!(slow.call(c"_start", small).unwrap(), Call::Suspended);
+    assert_eq!(fast.call(c"_start", large).unwrap(), Call::Complete);
+    assert_eq!(fast.data_and_memory().unwrap().1[0], 100);
+    let reached = slow.data_and_memory().unwrap().1[0];
+    assert!(reached > 0 && reached < 100);
+    assert_eq!(slow.resume(large).unwrap(), Call::Complete);
+    assert_eq!(slow.data_and_memory().unwrap().1[0], 100);
+}
+
+#[test]
+fn runtimes_with_the_same_import_names_link_their_own_functions() {
+    // The same module and name as `STEP`, with another data type.
+    static OTHER: &[HostModule<Vec<u64>>] = &[HostModule {
+        name: c"host",
+        functions: &[HostFunction::new(c"step", &[Parameter::I32], true, other)],
+    }];
+
+    fn other(mut caller: Caller<'_, Vec<u64>>, arguments: Arguments<'_>) -> i32 {
+        caller.data_mut().push(arguments.i32(0).unwrap() as u64);
+        0
+    }
+
+    let _serial = serial();
+    let first = Runtime::new(STEP).unwrap();
+    let second = Runtime::new(OTHER).unwrap();
+    let source = r#"(module
+        (import "host" "step" (func $step (param i32) (result i32)))
+        (func (export "_start") (drop (call $step (i32.const 5))))
+    )"#;
+    // Load in the opposite order of creation, then once more in turn.
+    let second_module = second.load(parse(source)).unwrap();
+    let first_module = first.load(parse(source)).unwrap();
+    let again = second.load(parse(source)).unwrap();
+
+    let mut a = first_module
+        .instantiate(Guest::new(0), STACK_SIZE, 0)
+        .unwrap();
+    let mut b = second_module.instantiate(vec![], STACK_SIZE, 0).unwrap();
+    let mut c = again.instantiate(vec![1], STACK_SIZE, 0).unwrap();
+    assert_eq!(a.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(b.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert_eq!(c.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert_eq!(a.data().steps, [5]);
+    assert_eq!(b.data(), &[5]);
+    assert_eq!(c.data(), &[1, 5]);
+}
+
+#[test]
+fn a_suspended_instance_survives_the_drop_of_another_runtime() {
+    let _serial = serial();
+    let first = Runtime::new(STEP).unwrap();
+    let second = Runtime::new(STEP).unwrap();
+    let module = second.load(parse(STEPS)).unwrap();
+    let mut instance = module.instantiate(Guest::new(0), STACK_SIZE, 0).unwrap();
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+
+    drop(first);
+    while instance.resume(BUDGET).unwrap() == Call::Suspended {}
+    assert_eq!(word(&mut instance, 1), 3);
+}
+
+#[test]
+fn threads_can_create_and_use_runtimes_at_the_same_time() {
+    let _serial = serial();
+    let threads: Vec<_> = (0..4)
+        .map(|thread| {
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    let runtime = Runtime::new(STEP).unwrap();
+                    let module = runtime.load(parse(STEPS)).unwrap();
+                    let mut instance = module
+                        .instantiate(Guest::new(thread), STACK_SIZE, 0)
+                        .unwrap();
+                    let mut call = instance.call(c"_start", BUDGET).unwrap();
+                    while call == Call::Suspended {
+                        call = instance.resume(BUDGET).unwrap();
+                    }
+                    assert_eq!(word(&mut instance, 1), thread as u32 + 3);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+fn the_native_stack_boundary_of_an_instance_applies_to_calls_and_resumes() {
+    // Every stack is below this address, so any check fails.
+    let above_every_stack = usize::MAX as *const u8;
+    let _serial = serial();
+    let runtime = Runtime::new(STEP).unwrap();
+    let module = runtime.load(parse(STEPS)).unwrap();
+    let new_instance = || module.instantiate(Guest::new(0), STACK_SIZE, 0).unwrap();
+    let overflow = |result| matches!(result, Err(Error::Trap(message)) if message.contains("native stack overflow"));
+
+    let mut called = new_instance();
+    let mut resumed = new_instance();
+    let mut restored = new_instance();
+    assert_eq!(resumed.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    // SAFETY: A boundary that is too high cannot hide an overflow.
+    unsafe {
+        called.set_native_stack_boundary(above_every_stack);
+        resumed.set_native_stack_boundary(above_every_stack);
+        restored.set_native_stack_boundary(above_every_stack);
+        restored.set_native_stack_boundary(core::ptr::null());
+    }
+    assert!(overflow(called.call(c"_start", BUDGET)));
+    assert!(overflow(resumed.resume(BUDGET)));
+    assert_eq!(restored.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+}
+
+// The interpreter matches only the first result of a native signature, and does
+// not push the results of an import that has three result cells or more.
+#[test]
+fn an_import_with_several_results_is_unlinked() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    for results in ["i32 i32", "i32 i32 i32"] {
+        let text = alloc::format!(
+            r#"(module (import "host" "wait" (func (param i32 i64) (result {results}))))"#
+        );
+        let result = runtime.load(parse(&text)).map(|_| ());
+        assert!(
+            matches!(result, Err(Error::UnlinkedImport)),
+            "{results}: {result:?}"
+        );
+    }
+}

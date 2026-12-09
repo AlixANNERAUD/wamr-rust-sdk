@@ -7,6 +7,13 @@ pub type Instance = *mut c_void;
 pub type Execution = *mut c_void;
 pub type Function = *mut c_void;
 
+/// Every import is a linked function.
+pub const IMPORTS_LINKED: u32 = 0;
+/// A function import has no matching native symbol.
+pub const IMPORTS_UNLINKED: u32 = 1;
+/// The module imports a memory, a table or a global.
+pub const IMPORTS_UNSUPPORTED: u32 = 2;
+
 #[repr(C)]
 pub struct NativeSymbol {
     pub name: *const c_char,
@@ -23,14 +30,21 @@ extern "C" {
         symbols: *mut NativeSymbol,
         count: u32,
     ) -> bool;
+    pub fn wasm_runtime_unregister_natives(
+        module: *const c_char,
+        symbols: *mut NativeSymbol,
+    ) -> bool;
     pub fn wasm_runtime_load(
         source: *mut u8,
         size: u32,
         error: *mut c_char,
         error_size: u32,
     ) -> Module;
-    pub fn wamr_sdk_imports_linked(module: Module) -> bool;
+    pub fn wamr_sdk_check_imports(module: Module) -> u32;
     pub fn wasm_runtime_unload(module: Module);
+    pub fn wamr_sdk_memory_has_maximum(module: Module) -> bool;
+    pub fn wamr_sdk_memory_initial_bytes(module: Module) -> u64;
+    pub fn wamr_sdk_memory_declared_page_bytes(module: Module) -> u32;
     pub fn wamr_sdk_instantiate(
         module: Module,
         data: *mut c_void,
@@ -45,6 +59,7 @@ extern "C" {
     pub fn wasm_runtime_get_module_inst(execution: Execution) -> Instance;
     pub fn wasm_runtime_get_custom_data(instance: Instance) -> *mut c_void;
     pub fn wasm_runtime_get_function_attachment(execution: Execution) -> *const c_void;
+    pub fn wasm_runtime_set_native_stack_boundary(execution: Execution, boundary: *mut u8);
     pub fn wamr_sdk_find_command(instance: Instance, name: *const c_char) -> Function;
     pub fn wasm_runtime_call_wasm(
         execution: Execution,
