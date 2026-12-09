@@ -311,46 +311,21 @@ fn compiler_location(compiler: &Path, flags: &[&str], option: &str) -> PathBuf {
 }
 
 fn link_bare_metal_libraries(compiler: &Path, flags: &[&str], output: &Path, xtensa: bool) {
-    let libc = compiler_location(compiler, flags, "-print-file-name=libc.a");
-    let math = compiler_location(compiler, flags, "-print-file-name=libm.a");
-    assert!(
-        libc.is_file() && math.is_file(),
-        "the target GCC must provide newlib"
-    );
-    let archive = output.join("libwamr_c.a");
-    std::fs::copy(&libc, &archive).expect("copy the target C library");
     let builtins = compiler_location(compiler, flags, "-print-libgcc-file-name");
     assert!(builtins.is_file(), "the target GCC must provide libgcc");
-    let math_archive = output.join("libwamr_math.a");
-    let builtins_archive = output.join("libwamr_gcc.a");
-    std::fs::copy(&math, &math_archive).expect("copy the target math library");
-    std::fs::copy(&builtins, &builtins_archive).expect("copy the target compiler library");
+    let archive = output.join("libwamr_gcc.a");
+    std::fs::copy(&builtins, &archive).expect("copy the target compiler library");
     if xtensa {
-        // The firmware supplies the stack protector. Keep the rest of newlib
-        // available for loader diagnostics and symbol lookup.
-        let archiver = compiler_location(compiler, flags, "-print-prog-name=ar");
-        assert!(std::process::Command::new(archiver)
-            .arg("d")
-            .arg(&archive)
-            .arg("libc_a-stack_protector.o")
-            .status()
-            .expect("run the target archiver")
-            .success());
-
         // The firmware linker places .literal.* next to each object's code.
-        // Some newlib and libgcc assembly uses an unsuffixed .literal section.
+        // Some libgcc assembly uses an unsuffixed .literal section.
         let objcopy = compiler_location(compiler, flags, "-print-prog-name=objcopy");
-        for library in [&archive, &math_archive, &builtins_archive] {
-            assert!(std::process::Command::new(&objcopy)
-                .args(["--rename-section", ".literal=.literal.wamr"])
-                .arg(library)
-                .status()
-                .expect("run the target object copier")
-                .success());
-        }
+        assert!(std::process::Command::new(objcopy)
+            .args(["--rename-section", ".literal=.literal.wamr"])
+            .arg(archive)
+            .status()
+            .expect("run the target object copier")
+            .success());
     }
     println!("cargo:rustc-link-search=native={}", output.display());
-    println!("cargo:rustc-link-lib=static=wamr_c");
-    println!("cargo:rustc-link-lib=static=wamr_math");
     println!("cargo:rustc-link-lib=static=wamr_gcc");
 }
