@@ -31,6 +31,7 @@ extern "C" {
     ) -> Module;
     pub fn wamr_sdk_imports_linked(module: Module) -> bool;
     pub fn wasm_runtime_unload(module: Module);
+    pub fn wamr_sdk_memory_has_maximum(module: Module) -> bool;
     pub fn wamr_sdk_instantiate(
         module: Module,
         data: *mut c_void,

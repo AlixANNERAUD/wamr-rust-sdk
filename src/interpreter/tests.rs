@@ -341,3 +341,21 @@ fn a_missing_or_mistyped_export_is_an_invalid_command() {
         ));
     }
 }
+
+#[test]
+fn a_memory_without_a_maximum_needs_a_host_limit() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    for text in ["(module (memory 1))", "(module (memory 1 (pagesize 1)))"] {
+        let module = runtime.load(parse(text)).unwrap();
+        assert!(matches!(
+            module.instantiate((), STACK_SIZE, 0),
+            Err(Error::UnboundedMemory)
+        ));
+        assert!(module.instantiate((), STACK_SIZE, 2).is_ok());
+    }
+    for text in ["(module)", "(module (memory 1 2))"] {
+        let module = runtime.load(parse(text)).unwrap();
+        assert!(module.instantiate((), STACK_SIZE, 0).is_ok());
+    }
+}

@@ -1,4 +1,6 @@
 #include "wasm_export.h"
+/* The public interface does not tell whether a memory declares a maximum. */
+#include "wasm.h"
 
 extern void *wamr_sdk_allocate(bool linear, unsigned int size);
 extern void *wamr_sdk_resize(bool linear, void *pointer, unsigned int size);
@@ -49,6 +51,14 @@ wamr_sdk_imports_linked(wasm_module_t module)
             return false;
     }
     return true;
+}
+
+bool
+wamr_sdk_memory_has_maximum(wasm_module_t module)
+{
+    const WASMModule *bytecode = (const WASMModule *)module;
+    return bytecode->memory_count == 0
+           || (bytecode->memories[0].flags & MAX_PAGE_COUNT_FLAG) != 0;
 }
 
 wasm_module_inst_t

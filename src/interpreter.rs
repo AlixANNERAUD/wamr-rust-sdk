@@ -25,6 +25,8 @@ pub enum Error {
     Load(String),
     UnlinkedImport,
     Instantiation(String),
+    /// The memory declares no maximum, and the host gave none.
+    UnboundedMemory,
     ExecutionEnvironment,
     /// The export is missing or is not a function of type `() -> ()`.
     InvalidCommand,
@@ -145,12 +147,19 @@ pub struct Module<'runtime, T: 'static> {
 
 impl<'runtime, T> Module<'runtime, T> {
     /// Set the maximum in guest pages. Pass zero to use the module's maximum.
+    ///
+    /// The instance reserves its whole maximum. A zero maximum therefore returns
+    /// [`Error::UnboundedMemory`] if the memory of the module declares none.
     pub fn instantiate(
         &self,
         data: T,
         stack_size: NonZeroU32,
         maximum_pages: u32,
     ) -> Result<Instance<'_, 'runtime, T>, Error> {
+        // SAFETY: The module is live.
+        if maximum_pages == 0 && !unsafe { raw::wamr_sdk_memory_has_maximum(self.module) } {
+            return Err(Error::UnboundedMemory);
+        }
         let data = HostData::new(data);
         let mut error = [0; ERROR_CAPACITY as usize];
         // SAFETY: The data stays at this address until after deinstantiation.
