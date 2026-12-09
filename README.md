@@ -216,7 +216,9 @@ A GNU/Linux build can cross between x86-64 and AArch64. It needs the C
 headers of the target, for example from the distribution's cross toolchain.
 Set `WAMR_C_COMPILER` to an upstream clang executable if `clang` is
 unavailable on the path. On Xtensa, set `WAMR_ESP_CLANG` to the Espressif
-clang executable. The ESP32 build uses the PSRAM cache workaround.
+clang executable. The ESP32 build uses the PSRAM cache workaround. The build
+refuses LTO on the ESP32, through `WAMR_THIN_LTO` or `WAMR_CPU_FLAGS`, because
+bitcode does not keep the workaround options.
 For Cortex-M4F, set the target CPU and ABI flags explicitly.
 
 ```sh
@@ -224,9 +226,14 @@ export WAMR_CPU_FLAGS="-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=har
 ```
 
 The build compiles the WAMR loader with `-Os` and the rest of the profile
-with `-Oz`, because the interpreter looks up block addresses in the loader
-at run time. A Calculator evaluation of `2 + 3 =` in Espressif QEMU for the
-ESP32 gives these results:
+with `-Oz`. The classic interpreter looks up block addresses in the loader at
+run time, and clang makes that lookup slow at `-Oz`. The loader at `-Os` costs
+536 bytes of flash and saves 25% of the evaluation cycles. The build stays
+smaller than the GCC build.
+
+These results come from a Calculator evaluation of `2 + 3 =` in Espressif
+QEMU for the ESP32, measured on 9 December 2026. Each build booted three
+times with the same cycle count:
 
 | WAMR C build | Evaluation cycles | ELF flash (bytes) |
 | --- | ---: | ---: |
