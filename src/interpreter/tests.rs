@@ -248,3 +248,33 @@ fn a_caller_trap_ends_the_call_with_its_message() {
     ));
     assert_eq!(instance.data_and_memory().unwrap().1[0], 0);
 }
+
+#[test]
+fn the_host_and_an_import_share_the_data_between_calls() {
+    static ADD: &[HostModule<u32>] = &[HostModule {
+        name: c"host",
+        functions: &[HostFunction::new(c"add", &[], false, add)],
+    }];
+
+    fn add(mut caller: Caller<'_, u32>, _: Arguments<'_>) -> i32 {
+        *caller.data_mut() += 1;
+        0
+    }
+
+    let _serial = serial();
+    let runtime = Runtime::new(ADD).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "add" (func $add))
+            (func (export "_start") (call $add))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(10, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    *instance.data_mut() += 100;
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert_eq!(*instance.data(), 112);
+}

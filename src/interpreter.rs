@@ -1,10 +1,12 @@
 //! Run a WebAssembly command with the classic interpreter and Rust allocator.
 
 mod allocation;
+mod data;
 mod host;
 
-use alloc::{boxed::Box, ffi::CString, string::String, vec::Vec};
+use alloc::{ffi::CString, string::String, vec::Vec};
 use core::{ffi::CStr, fmt, marker::PhantomData, num::NonZeroU32, ptr::null_mut};
+use data::HostData;
 use portable_atomic::{AtomicBool, Ordering};
 use wamr_sys::interpreter as raw;
 
@@ -143,13 +145,13 @@ impl<'runtime, T> Module<'runtime, T> {
         stack_size: NonZeroU32,
         maximum_pages: u32,
     ) -> Result<Instance<'_, 'runtime, T>, Error> {
-        let mut data = Box::new(data);
+        let data = HostData::new(data);
         let mut error = [0; ERROR_CAPACITY as usize];
-        // SAFETY: The boxed data stays at this address until deinstantiation.
+        // SAFETY: The data stays at this address until after deinstantiation.
         let instance = unsafe {
             raw::wamr_sdk_instantiate(
                 self.module,
-                (&mut *data as *mut T).cast(),
+                data.pointer(),
                 stack_size.get(),
                 maximum_pages,
                 error.as_mut_ptr(),
@@ -186,7 +188,7 @@ impl<T> Drop for Module<'_, T> {
 pub struct Instance<'module, 'runtime, T: 'static> {
     instance: raw::Instance,
     execution: raw::Execution,
-    data: Box<T>,
+    data: HostData<T>,
     suspended: bool,
     _module: &'module Module<'runtime, T>,
 }
@@ -199,17 +201,17 @@ pub enum Call {
 
 impl<T> Instance<'_, '_, T> {
     pub fn data(&self) -> &T {
-        &self.data
+        self.data.get()
     }
 
     pub fn data_mut(&mut self) -> &mut T {
-        &mut self.data
+        self.data.get_mut()
     }
 
     pub fn data_and_memory(&mut self) -> Option<(&mut T, &mut [u8])> {
         // SAFETY: The instance is exclusively borrowed and guest code is not running.
         let memory = unsafe { host::memory(self.instance) }?;
-        Some((&mut self.data, memory))
+        Some((self.data.get_mut(), memory))
     }
 
     /// Calls an exported function with type `() -> ()`.
@@ -265,6 +267,7 @@ impl<T> Instance<'_, '_, T> {
 impl<T> Drop for Instance<'_, '_, T> {
     fn drop(&mut self) {
         // SAFETY: The execution refers to the instance, which refers to the module and data.
+        // The data field drops after this.
         unsafe {
             raw::wasm_runtime_destroy_exec_env(self.execution);
             raw::wasm_runtime_deinstantiate(self.instance);
