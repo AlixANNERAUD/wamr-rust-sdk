@@ -296,6 +296,31 @@ impl<T> Instance<'_, '_, T> {
         Some((self.data.get_mut(), memory))
     }
 
+    /// Sets the lowest address of the native stack that the next calls and
+    /// resumes of this instance may use. A null pointer restores the default.
+    ///
+    /// The interpreter compares the native stack with this address when it
+    /// enters the guest and before each host import. A deeper stack traps with
+    /// a native stack overflow. The default is the boundary of the platform:
+    /// the stack of the current thread on Linux, and the `_stack_end` symbol on
+    /// bare-metal targets. A host that runs guests on other stacks, such as
+    /// task stacks, must set the boundary of the stack that runs them.
+    ///
+    /// The interpreter adds no margin to this address. Include room for the
+    /// interpreter and for the deepest host import.
+    ///
+    /// A start function runs during [`Module::instantiate`], with the default.
+    ///
+    /// # Safety
+    ///
+    /// Unless it is null, the boundary must belong to the stack that runs each
+    /// following call and resume. A boundary below the end of that stack lets
+    /// the stack overflow undetected.
+    pub unsafe fn set_native_stack_boundary(&mut self, boundary: *const u8) {
+        // SAFETY: The environment is live. The interpreter only compares the address.
+        unsafe { raw::wasm_runtime_set_native_stack_boundary(self.execution, boundary.cast_mut()) };
+    }
+
     /// Calls an exported function with type `() -> ()`.
     ///
     /// Returns [`Error::Suspended`] and keeps the suspended call if there is one.

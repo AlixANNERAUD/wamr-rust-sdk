@@ -578,3 +578,29 @@ fn threads_can_create_and_use_runtimes_at_the_same_time() {
         thread.join().unwrap();
     }
 }
+
+#[test]
+fn the_native_stack_boundary_of_an_instance_applies_to_calls_and_resumes() {
+    // Every stack is below this address, so any check fails.
+    let above_every_stack = usize::MAX as *const u8;
+    let _serial = serial();
+    let runtime = Runtime::new(STEP).unwrap();
+    let module = runtime.load(parse(STEPS)).unwrap();
+    let new_instance = || module.instantiate(Guest::new(0), STACK_SIZE, 0).unwrap();
+    let overflow = |result| matches!(result, Err(Error::Trap(message)) if message.contains("native stack overflow"));
+
+    let mut called = new_instance();
+    let mut resumed = new_instance();
+    let mut restored = new_instance();
+    assert_eq!(resumed.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    // SAFETY: A boundary that is too high cannot hide an overflow.
+    unsafe {
+        called.set_native_stack_boundary(above_every_stack);
+        resumed.set_native_stack_boundary(above_every_stack);
+        restored.set_native_stack_boundary(above_every_stack);
+        restored.set_native_stack_boundary(core::ptr::null());
+    }
+    assert!(overflow(called.call(c"_start", BUDGET)));
+    assert!(overflow(resumed.resume(BUDGET)));
+    assert_eq!(restored.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+}

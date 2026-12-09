@@ -57,6 +57,7 @@ extern "C" {
     pub fn wasm_runtime_get_module_inst(execution: Execution) -> Instance;
     pub fn wasm_runtime_get_custom_data(instance: Instance) -> *mut c_void;
     pub fn wasm_runtime_get_function_attachment(execution: Execution) -> *const c_void;
+    pub fn wasm_runtime_set_native_stack_boundary(execution: Execution, boundary: *mut u8);
     pub fn wamr_sdk_find_command(instance: Instance, name: *const c_char) -> Function;
     pub fn wasm_runtime_call_wasm(
         execution: Execution,
