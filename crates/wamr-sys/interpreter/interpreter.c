@@ -57,7 +57,10 @@ wamr_sdk_check_imports(wasm_module_t module)
         wasm_runtime_get_import_type(module, index, &import);
         if (import.kind != WASM_IMPORT_EXPORT_KIND_FUNC)
             return 2;
-        if (!import.linked)
+        /* A native signature matches only the first result. The interpreter
+           drops three result cells or more, which corrupts the guest stack. */
+        if (!import.linked
+            || wasm_func_type_get_result_count(import.u.func_type) > 1)
             return 1;
     }
     return 0;

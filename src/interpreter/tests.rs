@@ -604,3 +604,21 @@ fn the_native_stack_boundary_of_an_instance_applies_to_calls_and_resumes() {
     assert!(overflow(resumed.resume(BUDGET)));
     assert_eq!(restored.call(c"_start", BUDGET).unwrap(), Call::Suspended);
 }
+
+// The interpreter matches only the first result of a native signature, and does
+// not push the results of an import that has three result cells or more.
+#[test]
+fn an_import_with_several_results_is_unlinked() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    for results in ["i32 i32", "i32 i32 i32"] {
+        let text = alloc::format!(
+            r#"(module (import "host" "wait" (func (param i32 i64) (result {results}))))"#
+        );
+        let result = runtime.load(parse(&text)).map(|_| ());
+        assert!(
+            matches!(result, Err(Error::UnlinkedImport)),
+            "{results}: {result:?}"
+        );
+    }
+}
