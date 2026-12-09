@@ -6,6 +6,7 @@ name = "wamr-sys"
 description = "Unsafe bindings for wasm-micro-runtime"
 license.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 repository = "https://github.com/bytecodealliance/wamr-rust-sdk"
 version = "1.0.0"
 readme = "README.md"

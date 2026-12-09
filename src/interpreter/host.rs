@@ -87,6 +87,10 @@ pub struct HostFunction<T> {
 impl<T> HostFunction<T> {
     /// Declare an import with scalar integer parameters and an optional i32 result.
     /// The callback result is ignored when the import has no result.
+    ///
+    /// A panic in the callback does not unwind into the interpreter: it aborts,
+    /// because the callback runs behind an `extern "C"` function. Use
+    /// [`Caller::trap`] to end the guest call.
     pub const fn new(
         name: &'static CStr,
         parameters: &'static [Parameter],
