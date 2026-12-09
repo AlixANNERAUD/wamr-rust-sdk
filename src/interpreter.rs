@@ -332,8 +332,9 @@ impl<T> Instance<'_, '_, T> {
     /// # Safety
     ///
     /// Unless it is null, the boundary must belong to the stack that runs each
-    /// following call and resume. A boundary below the end of that stack lets
-    /// the stack overflow undetected.
+    /// following call and resume. It must lie above the end of that stack by
+    /// at least the stack that the interpreter and the deepest host import use
+    /// after the check. A lower boundary lets the stack overflow undetected.
     pub unsafe fn set_native_stack_boundary(&mut self, boundary: *const u8) {
         // SAFETY: The environment is live. The interpreter only compares the address.
         unsafe { raw::wasm_runtime_set_native_stack_boundary(self.execution, boundary.cast_mut()) };
