@@ -28,6 +28,8 @@ pub enum Error {
     Instantiation(String),
     /// The memory declares no maximum, and the host gave none.
     UnboundedMemory,
+    /// The host maximum is below the initial size the memory declares.
+    MaximumBelowInitialMemory,
     ExecutionEnvironment,
     /// The export is missing or is not a function of type `() -> ()`.
     InvalidCommand,
@@ -217,6 +219,10 @@ impl<'runtime, T> Module<'runtime, T> {
     ///
     /// The instance reserves its whole maximum. A zero maximum therefore returns
     /// [`Error::UnboundedMemory`] if the memory of the module declares none.
+    /// A nonzero maximum below the initial size of the memory returns
+    /// [`Error::MaximumBelowInitialMemory`]: the runtime would otherwise raise
+    /// the maximum to the initial size. The unit is the page size of the
+    /// memory, so one byte for a memory with `(pagesize 1)`.
     pub fn instantiate(
         &self,
         data: T,
@@ -226,6 +232,18 @@ impl<'runtime, T> Module<'runtime, T> {
         // SAFETY: The module is live.
         if maximum_pages == 0 && !unsafe { raw::wamr_sdk_memory_has_maximum(self.module) } {
             return Err(Error::UnboundedMemory);
+        }
+        if maximum_pages != 0 {
+            // SAFETY: The module is live.
+            let (initial, page) = unsafe {
+                (
+                    raw::wamr_sdk_memory_initial_bytes(self.module),
+                    raw::wamr_sdk_memory_declared_page_bytes(self.module),
+                )
+            };
+            if u64::from(maximum_pages) * u64::from(page) < initial {
+                return Err(Error::MaximumBelowInitialMemory);
+            }
         }
         let data = HostData::new(data);
         let mut error = [0; ERROR_CAPACITY as usize];

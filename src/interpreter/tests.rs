@@ -354,6 +354,28 @@ fn a_memory_without_a_maximum_needs_a_host_limit() {
 }
 
 #[test]
+fn a_host_maximum_below_the_initial_memory_is_refused() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    for (text, below, enough) in [
+        ("(module (memory 3 4))", 2, 3),
+        (
+            "(module (memory 3 4) (func (drop (memory.grow (i32.const 1)))))",
+            2,
+            3,
+        ),
+        ("(module (memory 300 400 (pagesize 1)))", 299, 300),
+    ] {
+        let module = runtime.load(parse(text)).unwrap();
+        assert!(matches!(
+            module.instantiate((), STACK_SIZE, below),
+            Err(Error::MaximumBelowInitialMemory)
+        ));
+        assert!(module.instantiate((), STACK_SIZE, enough).is_ok(), "{text}");
+    }
+}
+
+#[test]
 fn an_unknown_function_import_is_unlinked() {
     let _serial = serial();
     let runtime = Runtime::new(WAIT).unwrap();

@@ -43,6 +43,8 @@ extern "C" {
     pub fn wamr_sdk_check_imports(module: Module) -> u32;
     pub fn wasm_runtime_unload(module: Module);
     pub fn wamr_sdk_memory_has_maximum(module: Module) -> bool;
+    pub fn wamr_sdk_memory_initial_bytes(module: Module) -> u64;
+    pub fn wamr_sdk_memory_declared_page_bytes(module: Module) -> u32;
     pub fn wamr_sdk_instantiate(
         module: Module,
         data: *mut c_void,

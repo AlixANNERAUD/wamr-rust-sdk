@@ -74,6 +74,31 @@ wamr_sdk_memory_has_maximum(wasm_module_t module)
            || (bytecode->memories[0].flags & MAX_PAGE_COUNT_FLAG) != 0;
 }
 
+/* The loader merges the pages of a memory that cannot grow into one page,
+ * so compare sizes in bytes. A memory without a custom page size declared
+ * 64 KiB pages. */
+uint64_t
+wamr_sdk_memory_initial_bytes(wasm_module_t module)
+{
+    const WASMModule *bytecode = (const WASMModule *)module;
+    if (bytecode->memory_count == 0)
+        return 0;
+    const WASMMemory *memory = &bytecode->memories[0];
+    return (uint64_t)memory->num_bytes_per_page * memory->init_page_count;
+}
+
+uint32_t
+wamr_sdk_memory_declared_page_bytes(wasm_module_t module)
+{
+    const WASMModule *bytecode = (const WASMModule *)module;
+    if (bytecode->memory_count == 0)
+        return DEFAULT_NUM_BYTES_PER_PAGE;
+    const WASMMemory *memory = &bytecode->memories[0];
+    return (memory->flags & CUSTOM_PAGE_SIZE_FLAG) != 0
+               ? memory->num_bytes_per_page
+               : DEFAULT_NUM_BYTES_PER_PAGE;
+}
+
 wasm_module_inst_t
 wamr_sdk_instantiate(wasm_module_t module, void *data, uint32_t stack_size,
                      uint32_t maximum_pages, char *error, uint32_t error_size)
