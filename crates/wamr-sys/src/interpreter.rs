@@ -74,3 +74,16 @@ extern "C" {
     pub fn wasm_runtime_set_exception(instance: Instance, message: *const c_char);
     pub fn wamr_sdk_memory(instance: Instance, size: *mut u64) -> *mut u8;
 }
+
+#[cfg(target_os = "none")]
+#[no_mangle]
+extern "C" fn wamr_sdk_panic(
+    expression: *const c_char,
+    file: *const c_char,
+    line: core::ffi::c_uint,
+) -> ! {
+    // The profile passes only null-terminated string literals.
+    let expression = unsafe { core::ffi::CStr::from_ptr(expression) };
+    let file = unsafe { core::ffi::CStr::from_ptr(file) };
+    panic!("WAMR: {expression:?} at {file:?}:{line}");
+}

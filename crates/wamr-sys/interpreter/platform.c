@@ -12,6 +12,7 @@ void *os_realloc(void *ptr, unsigned size) { return wamr_sdk_resize(false, ptr, 
 void os_free(void *ptr) { wamr_sdk_free(ptr); }
 uint8 *os_thread_get_stack_boundary(void) { return &_stack_end; }
 korp_tid os_self_thread(void) { return 0; }
+/* The bare-metal profile requires all WAMR calls on one native thread. */
 int os_mutex_init(korp_mutex *mutex) { *mutex = 0; return 0; }
 int os_mutex_destroy(korp_mutex *mutex) { (void)mutex; return 0; }
 int os_mutex_lock(korp_mutex *mutex) { (void)mutex; return 0; }
@@ -29,36 +30,4 @@ int os_printf(const char *format, ...)
 {
     (void)format;
     return 0;
-}
-
-#include <sys/reent.h>
-
-static struct _reent reentrancy = _REENT_INIT(reentrancy);
-
-struct _reent *__getreent(void) { return &reentrancy; }
-
-void *_malloc_r(struct _reent *context, size_t size)
-{
-    (void)context;
-    return wamr_sdk_allocate(false, size);
-}
-
-void *_calloc_r(struct _reent *context, size_t count, size_t size)
-{
-    (void)context;
-    if (size != 0 && count > UINT_MAX / size)
-        return NULL;
-    return wamr_sdk_allocate(true, count * size);
-}
-
-void *_realloc_r(struct _reent *context, void *pointer, size_t size)
-{
-    (void)context;
-    return wamr_sdk_resize(false, pointer, size);
-}
-
-void _free_r(struct _reent *context, void *pointer)
-{
-    (void)context;
-    wamr_sdk_free(pointer);
 }

@@ -2,9 +2,7 @@
 #define PLATFORM_INTERNAL_H
 
 #include <assert.h>
-#include <ctype.h>
-#include <errno.h>
-#include <inttypes.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdarg.h>
@@ -14,7 +12,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
+
+#if defined(__clang__)
+#define PRId32 __INT32_FMTd__
+#define PRIu32 __UINT32_FMTu__
+#define PRIx32 __UINT32_FMTx__
+#define PRIX32 __UINT32_FMTX__
+#endif
 
 typedef int korp_tid;
 typedef int korp_mutex;

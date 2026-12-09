@@ -1,17 +1,31 @@
 cmake_minimum_required(VERSION 3.16)
 project(wamr_interpreter C ASM)
 
+if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "The interpreter profile requires clang")
+endif ()
 if (WAMR_BARE_METAL)
   set(WAMR_BUILD_PLATFORM bare-metal)
   set(SHARED_PLATFORM_CONFIG "${CMAKE_CURRENT_LIST_DIR}/platform.cmake")
-  add_compile_options(-ffreestanding)
+  get_filename_component(WAMR_PACKAGE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+  add_compile_options(-ffreestanding -nostdlibinc
+    -ffile-prefix-map=${WAMR_PACKAGE_DIRECTORY}=wamr-sys
+    -ffile-prefix-map=${CMAKE_BINARY_DIR}=wamr-build)
+endif ()
+if (WAMR_XTENSA_CPU)
+  add_compile_options(-mcpu=${WAMR_XTENSA_CPU})
 endif ()
 if (WAMR_XTENSA_ESP32)
-  add_compile_options(-mlongcalls -mfix-esp32-psram-cache-issue
-    -mfix-esp32-psram-cache-strategy=memw -mdisable-hardware-atomics)
+  add_compile_options(
+    -mfix-esp32-psram-cache-issue -mfix-esp32-psram-cache-strategy=memw
+    "$<$<COMPILE_LANGUAGE:C>:SHELL:-Xclang -target-feature -Xclang -s32c1i>")
 endif ()
-if (WAMR_CORTEX_M4F)
-  add_compile_options(-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
+if (WAMR_CPU_FLAGS)
+  separate_arguments(WAMR_CPU_OPTIONS NATIVE_COMMAND "${WAMR_CPU_FLAGS}")
+  add_compile_options(${WAMR_CPU_OPTIONS})
+endif ()
+if (WAMR_THIN_LTO)
+  add_compile_options("$<$<COMPILE_LANGUAGE:C>:-flto=thin>")
 endif ()
 
 set(WAMR_BUILD_INTERP 1)
@@ -41,5 +55,13 @@ set(WAMR_BUILD_EXTENDED_CONST_EXPR 1)
 set(WAMR_BUILD_LOG 0)
 
 include("${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake")
+if (WAMR_BARE_METAL)
+  # This profile passes typed arguments and does not use the command-line adapter.
+  list(FILTER WAMR_RUNTIME_LIB_SOURCE EXCLUDE REGEX "/wasm_application[.]c$")
+endif ()
 add_library(wamr_interpreter STATIC interpreter.c ${WAMR_RUNTIME_LIB_SOURCE})
 target_compile_options(wamr_interpreter PRIVATE -Oz -ffunction-sections -fdata-sections)
+# The classic interpreter looks up block addresses in the loader at run time.
+# Clang makes that lookup slow with -Oz.
+set_source_files_properties("${WAMR_ROOT_DIR}/core/iwasm/interpreter/wasm_loader.c"
+  PROPERTIES COMPILE_OPTIONS -Os)

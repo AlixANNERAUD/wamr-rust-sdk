@@ -108,5 +108,8 @@ jobs:
       - name: Run test cases
         run: cargo test --lib
 
+      - name: Run classic interpreter test cases
+        run: cargo test --workspace --features interpreter
+
       - name: Run test cases sequentially
         run: cargo test --lib -- --ignored --test-threads 1

@@ -210,12 +210,56 @@ interpreter, ahead-of-time compilation, SIMD, guest threads and built-in WASI.
 It uses software bounds checks and reserves each guest's linear memory limit
 in a contiguous allocation. The module retains its source until unload.
 
-The profile builds on x86-64 and AArch64 GNU/Linux and supports the
-`xtensa-esp32-none-elf` and `thumbv7em-none-eabihf` bare-metal targets. Place the
-corresponding GCC and newlib toolchain on the path or set `WAMR_C_COMPILER`.
-Bare-metal linkers must provide `_stack_end` for the stack that runs guest
-calls. The interpreter profile supplies allocator callbacks and uses the
-embedding program's Rust global allocator.
+The profile uses clang on native x86-64 and AArch64 GNU/Linux and on
+bare-metal ESP32, ESP32-S3 and Thumb targets with the hard-float ABI.
+A GNU/Linux build can cross between x86-64 and AArch64. It needs the C
+headers of the target, for example from the distribution's cross toolchain.
+Set `WAMR_C_COMPILER` to an upstream clang executable if `clang` is
+unavailable on the path. On Xtensa, set `WAMR_ESP_CLANG` to the Espressif
+clang executable. The ESP32 build uses the PSRAM cache workaround. The build
+refuses LTO on the ESP32, through `WAMR_THIN_LTO` or `WAMR_CPU_FLAGS`, because
+bitcode does not keep the workaround options.
+For Cortex-M4F, set the target CPU and ABI flags explicitly.
+
+```sh
+export WAMR_CPU_FLAGS="-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard"
+```
+
+The build compiles the WAMR loader with `-Os` and the rest of the profile
+with `-Oz`. The classic interpreter looks up block addresses in the loader at
+run time, and clang makes that lookup slow at `-Oz`. The loader at `-Os` costs
+536 bytes of flash and saves 25% of the evaluation cycles, compared with the
+clang `-Oz` build. The build stays
+smaller than the GCC build.
+
+These results come from a Calculator evaluation of `2 + 3 =` in Espressif
+QEMU for the ESP32, measured on 9 December 2026. Each build booted three
+times with the same cycle count:
+
+| WAMR C build | Evaluation cycles | ELF flash (bytes) |
+| --- | ---: | ---: |
+| GCC and newlib | 17,207,347 | 237,038 |
+| Clang with `-Oz` | 19,119,114 | 235,972 |
+| Clang with the loader at `-Os` | 14,415,053 | 236,508 |
+
+These are emulator results. No physical ESP32 measurement exists.
+
+The bare-metal link needs Rust's `compiler_builtins` and the embedding
+program's global allocator. The linker must provide `_stack_end` for the
+stack that runs guest calls. The profile uses private names for its C library
+routines, including math and diagnostics. Assertions and aborts call the Rust
+panic handler.
+
+`cargo test --workspace --features interpreter` runs the interpreter tests
+and a host test of the private C library. The host test compiles the library
+with `WAMR_C_COMPILER`, or `clang`.
+
+For cross-language ThinLTO, set `WAMR_THIN_LTO=1`, enable
+`-Clinker-plugin-lto` for Rust and select a linker that supports the target
+and the LLVM bitcode produced by both compilers. The build refuses
+`WAMR_THIN_LTO=1` on the classic ESP32. Clang passes the PSRAM cache
+workaround as backend options that the bitcode does not record, so
+ThinLTO can drop the workaround without an error.
 
 Declare your native imports in static `HostModule<T>` tables and create a
 `Runtime<T>` for them. Several runtimes, modules and instances can be live. A
