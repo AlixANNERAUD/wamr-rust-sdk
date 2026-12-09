@@ -1,18 +1,30 @@
 cmake_minimum_required(VERSION 3.16)
 project(wamr_interpreter C ASM)
 
+if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "The interpreter profile requires clang")
+endif ()
 if (WAMR_BARE_METAL)
   set(WAMR_BUILD_PLATFORM bare-metal)
   set(SHARED_PLATFORM_CONFIG "${CMAKE_CURRENT_LIST_DIR}/platform.cmake")
   get_filename_component(WAMR_PACKAGE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-  add_compile_options(-ffreestanding -ffile-prefix-map=${WAMR_PACKAGE_DIRECTORY}=wamr-sys)
+  add_compile_options(-ffreestanding -nostdlibinc
+    -ffile-prefix-map=${WAMR_PACKAGE_DIRECTORY}=wamr-sys)
+endif ()
+if (WAMR_XTENSA_CPU)
+  add_compile_options(-mcpu=${WAMR_XTENSA_CPU})
 endif ()
 if (WAMR_XTENSA_ESP32)
-  add_compile_options(-mlongcalls -mfix-esp32-psram-cache-issue
-    -mfix-esp32-psram-cache-strategy=memw -mdisable-hardware-atomics)
+  add_compile_options(
+    -mfix-esp32-psram-cache-issue -mfix-esp32-psram-cache-strategy=memw
+    "$<$<COMPILE_LANGUAGE:C>:SHELL:-Xclang -target-feature -Xclang -s32c1i>")
 endif ()
-if (WAMR_CORTEX_M4F)
-  add_compile_options(-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
+if (WAMR_CPU_FLAGS)
+  separate_arguments(WAMR_CPU_OPTIONS NATIVE_COMMAND "${WAMR_CPU_FLAGS}")
+  add_compile_options(${WAMR_CPU_OPTIONS})
+endif ()
+if (WAMR_THIN_LTO)
+  add_compile_options("$<$<COMPILE_LANGUAGE:C>:-flto=thin>")
 endif ()
 
 set(WAMR_BUILD_INTERP 1)

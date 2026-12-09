@@ -225,7 +225,14 @@ fn main() {
     assert!(wamr_root.exists());
 
     if cfg!(feature = "interpreter") {
-        println!("cargo:rerun-if-env-changed=WAMR_C_COMPILER");
+        for name in [
+            "WAMR_C_COMPILER",
+            "WAMR_ESP_CLANG",
+            "WAMR_CPU_FLAGS",
+            "WAMR_THIN_LTO",
+        ] {
+            println!("cargo:rerun-if-env-changed={name}");
+        }
         println!("cargo:rerun-if-changed=interpreter");
         println!("cargo:rerun-if-changed=wasm-micro-runtime");
         build_interpreter(&wamr_root);
@@ -244,88 +251,86 @@ fn main() {
 
 fn build_interpreter(wamr_root: &Path) {
     let target = env::var("TARGET").unwrap();
+    let architecture = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let operating_system = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let bare_metal = operating_system == "none";
     let mut configuration = Config::new("interpreter");
     configuration
         .define("WAMR_ROOT_DIR", wamr_root)
         .define("CMAKE_TRY_COMPILE_TARGET_TYPE", "STATIC_LIBRARY")
         .no_default_flags(true);
 
-    let cortex = [
-        "-mcpu=cortex-m4",
-        "-mthumb",
-        "-mfpu=fpv4-sp-d16",
-        "-mfloat-abi=hard",
-    ];
-    let toolchain = match target.as_str() {
-        "xtensa-esp32-none-elf" => {
-            configuration
-                .define("CMAKE_SYSTEM_NAME", "Generic")
-                .define("WAMR_BUILD_TARGET", "XTENSA")
-                .define("WAMR_BARE_METAL", "1")
-                .define("WAMR_XTENSA_ESP32", "1");
-            Some((compiler_for("xtensa-esp32-elf-gcc"), &[][..]))
-        }
-        "thumbv7em-none-eabihf" => {
-            configuration
-                .define("CMAKE_SYSTEM_NAME", "Generic")
-                .define("WAMR_BUILD_TARGET", "THUMB_VFP")
-                .define("WAMR_BARE_METAL", "1")
-                .define("WAMR_CORTEX_M4F", "1");
-            Some((compiler_for("arm-none-eabi-gcc"), &cortex[..]))
-        }
-        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => None,
-        _ => panic!("The classic interpreter profile does not support {target}"),
+    let cpu_flags = env::var("WAMR_CPU_FLAGS").unwrap_or_default();
+    let compiler = if architecture == "xtensa" && bare_metal {
+        env::var("WAMR_ESP_CLANG").expect("set WAMR_ESP_CLANG to Espressif clang")
+    } else {
+        env::var("WAMR_C_COMPILER").unwrap_or_else(|_| "clang".into())
     };
-    if let Some((compiler, _)) = &toolchain {
-        configuration.define("CMAKE_C_COMPILER", compiler);
+    let mut compiler_configuration = cc::Build::new();
+    compiler_configuration.compiler(&compiler);
+    configuration
+        .init_c_cfg(compiler_configuration.clone())
+        .init_cxx_cfg(compiler_configuration)
+        .define("CMAKE_C_COMPILER", &compiler)
+        .define("CMAKE_ASM_COMPILER", &compiler);
+
+    match (operating_system.as_str(), architecture.as_str()) {
+        ("none", "xtensa") => {
+            let cpu = match target.split('-').nth(1) {
+                Some(cpu @ ("esp32" | "esp32s3")) => cpu,
+                _ => panic!("The classic interpreter profile does not support {target}"),
+            };
+            configuration
+                .define("WAMR_BUILD_TARGET", "XTENSA")
+                .define("WAMR_XTENSA_CPU", cpu);
+            if cpu == "esp32" {
+                configuration.define("WAMR_XTENSA_ESP32", "1");
+            }
+        }
+        ("none", "arm") => {
+            let abi = env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
+            assert!(
+                abi == "eabihf" && !cpu_flags.is_empty(),
+                "set WAMR_CPU_FLAGS to the target Thumb CPU and hardware floating-point ABI flags"
+            );
+            configuration.define("WAMR_BUILD_TARGET", "THUMB_VFP");
+        }
+        ("linux", "x86_64" | "aarch64") if env::var("HOST").unwrap() == target => {}
+        _ => panic!("The classic interpreter profile does not support {target}"),
     }
 
-    let output = configuration.build_target("wamr_interpreter").build();
+    if bare_metal {
+        let clang_target = match architecture.as_str() {
+            "xtensa" => "xtensa-esp-unknown-elf",
+            _ => &target,
+        };
+        configuration
+            .define("CMAKE_SYSTEM_NAME", "Generic")
+            .define("CMAKE_C_COMPILER_TARGET", clang_target)
+            .define("CMAKE_ASM_COMPILER_TARGET", clang_target)
+            // The firmware may set CFLAGS for a different compiler.
+            .define("CMAKE_C_FLAGS", "")
+            .define("CMAKE_ASM_FLAGS", "")
+            .define("WAMR_BARE_METAL", "1")
+            .define("WAMR_CPU_FLAGS", cpu_flags);
+    }
+    let output = configuration
+        .out_dir(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("interpreter"))
+        .define(
+            "WAMR_THIN_LTO",
+            if env::var("WAMR_THIN_LTO").as_deref() == Ok("1") {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .build_target("wamr_interpreter")
+        .build();
     println!("cargo:rustc-link-search=native={}/build", output.display());
     println!("cargo:rustc-link-lib=static=wamr_interpreter");
 
-    if let Some((compiler, flags)) = toolchain {
-        link_bare_metal_libraries(&compiler, flags, &output, target.starts_with("xtensa"));
-    } else {
+    if !bare_metal {
         println!("cargo:rustc-link-lib=m");
         println!("cargo:rustc-link-lib=pthread");
     }
-}
-
-fn compiler_for(default: &str) -> PathBuf {
-    cc::Build::new()
-        .compiler(env::var("WAMR_C_COMPILER").unwrap_or_else(|_| default.into()))
-        .get_compiler()
-        .path()
-        .to_owned()
-}
-
-fn compiler_location(compiler: &Path, flags: &[&str], option: &str) -> PathBuf {
-    let output = std::process::Command::new(compiler)
-        .args(flags)
-        .arg(option)
-        .output()
-        .expect("run the target C compiler");
-    assert!(output.status.success(), "C compiler failed on {option}");
-    PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
-}
-
-fn link_bare_metal_libraries(compiler: &Path, flags: &[&str], output: &Path, xtensa: bool) {
-    let builtins = compiler_location(compiler, flags, "-print-libgcc-file-name");
-    assert!(builtins.is_file(), "the target GCC must provide libgcc");
-    let archive = output.join("libwamr_gcc.a");
-    std::fs::copy(&builtins, &archive).expect("copy the target compiler library");
-    if xtensa {
-        // The firmware linker places .literal.* next to each object's code.
-        // Some libgcc assembly uses an unsuffixed .literal section.
-        let objcopy = compiler_location(compiler, flags, "-print-prog-name=objcopy");
-        assert!(std::process::Command::new(objcopy)
-            .args(["--rename-section", ".literal=.literal.wamr"])
-            .arg(archive)
-            .status()
-            .expect("run the target object copier")
-            .success());
-    }
-    println!("cargo:rustc-link-search=native={}", output.display());
-    println!("cargo:rustc-link-lib=static=wamr_gcc");
 }
