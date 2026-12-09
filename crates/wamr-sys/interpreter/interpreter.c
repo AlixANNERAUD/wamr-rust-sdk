@@ -2,6 +2,13 @@
 /* The public interface does not tell whether a memory declares a maximum. */
 #include "wasm.h"
 
+/* allocation.rs aligns every allocation to this. It must cover max_align_t,
+   which C99 does not declare, so check its two members. */
+#define ALLOCATION_ALIGNMENT (sizeof(void *) == 8 ? 16 : 8)
+_Static_assert(__alignof__(long long) <= ALLOCATION_ALIGNMENT
+                   && __alignof__(long double) <= ALLOCATION_ALIGNMENT,
+               "the allocator alignment is smaller than max_align_t");
+
 extern void *wamr_sdk_allocate(bool linear, unsigned int size);
 extern void *wamr_sdk_resize(bool linear, void *pointer, unsigned int size);
 extern void wamr_sdk_free(void *pointer);
