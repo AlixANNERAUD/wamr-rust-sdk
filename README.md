@@ -212,6 +212,8 @@ in a contiguous allocation. The module retains its source until unload.
 
 The profile uses clang on native x86-64 and AArch64 GNU/Linux and on
 bare-metal ESP32, ESP32-S3 and Thumb targets with the hard-float ABI.
+A GNU/Linux build can cross between x86-64 and AArch64. It needs the C
+headers of the target, for example from the distribution's cross toolchain.
 Set `WAMR_C_COMPILER` to an upstream clang executable if `clang` is
 unavailable on the path. On Xtensa, set `WAMR_ESP_CLANG` to the Espressif
 clang executable. The ESP32 build uses the PSRAM cache workaround.

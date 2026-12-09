@@ -254,6 +254,7 @@ fn build_interpreter(wamr_root: &Path) {
     let architecture = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let operating_system = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let bare_metal = operating_system == "none";
+    let cross = env::var("HOST").unwrap() != target;
     let thin_lto = env::var("WAMR_THIN_LTO").as_deref() == Ok("1");
     let mut configuration = Config::new("interpreter");
     configuration
@@ -302,7 +303,20 @@ fn build_interpreter(wamr_root: &Path) {
             );
             configuration.define("WAMR_BUILD_TARGET", "THUMB_VFP");
         }
-        ("linux", "x86_64" | "aarch64") if env::var("HOST").unwrap() == target => {}
+        ("linux", "x86_64" | "aarch64")
+            if !cross
+                || matches!(
+                    target.as_str(),
+                    "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu"
+                ) =>
+        {
+            if cross {
+                // Clang builds for the host unless the target is explicit.
+                configuration
+                    .define("CMAKE_C_COMPILER_TARGET", &target)
+                    .define("CMAKE_ASM_COMPILER_TARGET", &target);
+            }
+        }
         _ => panic!("The classic interpreter profile does not support {target}"),
     }
 
