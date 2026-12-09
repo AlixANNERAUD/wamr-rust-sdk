@@ -278,3 +278,66 @@ fn the_host_and_an_import_share_the_data_between_calls() {
     assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
     assert_eq!(*instance.data(), 112);
 }
+
+#[test]
+fn a_call_while_suspended_keeps_the_suspended_call() {
+    let _serial = serial();
+    let runtime = Runtime::new(PAUSE).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "pause" (func $pause))
+            (memory 1 1)
+            (func (export "_start")
+                (call $pause)
+                (i32.store8 (i32.const 0) (i32.const 1)))
+            (func (export "other") (i32.store8 (i32.const 1) (i32.const 1)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(vec![], STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert!(matches!(
+        instance.call(c"other", BUDGET),
+        Err(Error::Suspended)
+    ));
+    assert_eq!(instance.resume(BUDGET).unwrap(), Call::Complete);
+    assert_eq!(&instance.data_and_memory().unwrap().1[..2], &[1, 0]);
+}
+
+#[test]
+fn resume_without_a_suspended_call_is_an_error() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(r#"(module (func (export "_start")))"#))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    assert!(matches!(instance.resume(BUDGET), Err(Error::NotSuspended)));
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert!(matches!(instance.resume(BUDGET), Err(Error::NotSuspended)));
+}
+
+#[test]
+fn a_missing_or_mistyped_export_is_an_invalid_command() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (func (export "parameter") (param i32))
+            (func (export "result") (result i32) (i32.const 0))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    for name in [c"missing", c"parameter", c"result"] {
+        assert!(matches!(
+            instance.call(name, BUDGET),
+            Err(Error::InvalidCommand)
+        ));
+    }
+}

@@ -16,6 +16,7 @@ static IN_USE: AtomicBool = AtomicBool::new(false);
 const ERROR_CAPACITY: u32 = 256;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     Busy,
     Initialization,
@@ -25,7 +26,12 @@ pub enum Error {
     UnlinkedImport,
     Instantiation(String),
     ExecutionEnvironment,
+    /// The export is missing or is not a function of type `() -> ()`.
     InvalidCommand,
+    /// A call is suspended. Resume it, or drop the instance.
+    Suspended,
+    /// There is no suspended call to resume.
+    NotSuspended,
     Trap(String),
 }
 
@@ -215,7 +221,12 @@ impl<T> Instance<'_, '_, T> {
     }
 
     /// Calls an exported function with type `() -> ()`.
+    ///
+    /// Returns [`Error::Suspended`] and keeps the suspended call if there is one.
     pub fn call(&mut self, name: &CStr, budget: NonZeroU32) -> Result<Call, Error> {
+        if self.suspended {
+            return Err(Error::Suspended);
+        }
         // SAFETY: The function is used only with this instance.
         let function = unsafe { raw::wamr_sdk_find_command(self.instance, name.as_ptr()) };
         if function.is_null() {
@@ -228,9 +239,10 @@ impl<T> Instance<'_, '_, T> {
         self.finish_call(success)
     }
 
+    /// Continues the suspended call.
     pub fn resume(&mut self, budget: NonZeroU32) -> Result<Call, Error> {
         if !self.suspended {
-            return Err(Error::InvalidCommand);
+            return Err(Error::NotSuspended);
         }
         self.set_budget(budget);
         // SAFETY: The environment suspended a command with no parameters or results.
