@@ -2,6 +2,11 @@ use alloc::{ffi::CString, vec::Vec};
 use core::{ffi::CStr, ptr::NonNull, slice};
 use wamr_sys::interpreter as raw;
 
+// A native argument is a 64-bit slot. The interpreter writes a 32-bit argument
+// at the start of its slot, which holds the low bits only on little-endian.
+#[cfg(target_endian = "big")]
+compile_error!("the interpreter profile supports little-endian targets only");
+
 #[derive(Clone, Copy)]
 pub enum Parameter {
     I32,
