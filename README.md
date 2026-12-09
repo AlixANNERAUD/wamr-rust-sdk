@@ -229,6 +229,10 @@ stack that runs guest calls. The profile uses private names for its C library
 routines, including math and diagnostics. Assertions and aborts call the Rust
 panic handler.
 
+`cargo test --workspace --features interpreter` runs the interpreter tests
+and a host test of the private C library. The host test compiles the library
+with `WAMR_C_COMPILER`, or `clang`.
+
 For cross-language ThinLTO, set `WAMR_THIN_LTO=1`, enable
 `-Clinker-plugin-lto` for Rust and select a linker that supports the target
 and the LLVM bitcode produced by both compilers. The build refuses
