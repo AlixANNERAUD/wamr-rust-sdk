@@ -57,8 +57,8 @@ wamr_sdk_check_imports(wasm_module_t module)
         wasm_runtime_get_import_type(module, index, &import);
         if (import.kind != WASM_IMPORT_EXPORT_KIND_FUNC)
             return 2;
-        /* A native signature matches only the first result. Refuse more
-           results here. Current WAMR also traps at the call. Older WAMR
+        /* A native signature matches only the first result. Refuse an
+           import with more than one result here. Current WAMR also traps at the call. Older WAMR
            drops three result cells or more, which corrupts the guest stack,
            so this check stays. */
         if (!import.linked
@@ -68,8 +68,9 @@ wamr_sdk_check_imports(wasm_module_t module)
     return 0;
 }
 
-/* The memory helpers read only memories[0]: memory imports are rejected at
-   load (UnsupportedImport), so this is the only memory. */
+/* The memory helpers read only memories[0]. Memory imports are rejected at
+   load (UnsupportedImport), and the profile disables multi-memory, so the
+   loader refuses a second memory. */
 bool
 wamr_sdk_memory_has_maximum(wasm_module_t module)
 {

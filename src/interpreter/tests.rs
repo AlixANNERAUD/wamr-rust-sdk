@@ -646,8 +646,8 @@ fn the_native_stack_boundary_of_an_instance_applies_to_calls_and_resumes() {
     assert_eq!(restored.call(c"_start", BUDGET).unwrap(), Call::Suspended);
 }
 
-// A native signature matches only the first result. The SDK refuses the module
-// at load. Current WAMR also traps at the call, and older WAMR drops the
+// A native signature matches only the first result. The SDK refuses a module
+// with an import that has more than one result at load. Current WAMR also traps at the call, and older WAMR drops the
 // results of an import that has three result cells or more.
 #[test]
 fn an_import_with_several_results_is_unlinked() {
