@@ -223,6 +223,19 @@ For Cortex-M4F, set the target CPU and ABI flags explicitly.
 export WAMR_CPU_FLAGS="-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard"
 ```
 
+The build compiles the WAMR loader with `-Os` and the rest of the profile
+with `-Oz`, because the interpreter looks up block addresses in the loader
+at run time. A Calculator evaluation of `2 + 3 =` in Espressif QEMU for the
+ESP32 gives these results:
+
+| WAMR C build | Evaluation cycles | ELF flash (bytes) |
+| --- | ---: | ---: |
+| GCC and newlib | 17,207,347 | 237,038 |
+| Clang with `-Oz` | 19,119,114 | 235,972 |
+| Clang with the loader at `-Os` | 14,415,053 | 236,508 |
+
+These are emulator results. No physical ESP32 measurement exists.
+
 The bare-metal link needs Rust's `compiler_builtins` and the embedding
 program's global allocator. The linker must provide `_stack_end` for the
 stack that runs guest calls. The profile uses private names for its C library
