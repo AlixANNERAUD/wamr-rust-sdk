@@ -375,6 +375,25 @@ fn a_host_maximum_below_the_initial_memory_is_refused() {
     }
 }
 
+// The checks of the host maximum use 32-bit page counts and have no memory64
+// branch. This is correct only while the profile builds without memory64: a
+// memory64 module must never reach the instantiation checks.
+#[test]
+fn a_memory64_module_is_refused_at_load() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    for text in [
+        "(module (memory i64 1 2))",
+        "(module (memory i64 3 4 (pagesize 1)))",
+        "(module (memory i64 1))",
+    ] {
+        assert!(
+            matches!(runtime.load(parse(text)), Err(Error::Load(_))),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn an_unknown_function_import_is_unlinked() {
     let _serial = serial();
@@ -627,8 +646,9 @@ fn the_native_stack_boundary_of_an_instance_applies_to_calls_and_resumes() {
     assert_eq!(restored.call(c"_start", BUDGET).unwrap(), Call::Suspended);
 }
 
-// The interpreter matches only the first result of a native signature, and does
-// not push the results of an import that has three result cells or more.
+// A native signature matches only the first result. The SDK refuses the module
+// at load. Current WAMR also traps at the call, and older WAMR drops the
+// results of an import that has three result cells or more.
 #[test]
 fn an_import_with_several_results_is_unlinked() {
     let _serial = serial();
