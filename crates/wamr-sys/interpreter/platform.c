@@ -12,6 +12,7 @@ void *os_realloc(void *ptr, unsigned size) { return wamr_sdk_resize(false, ptr, 
 void os_free(void *ptr) { wamr_sdk_free(ptr); }
 uint8 *os_thread_get_stack_boundary(void) { return &_stack_end; }
 korp_tid os_self_thread(void) { return 0; }
+/* The bare-metal profile requires all WAMR calls on one native thread. */
 int os_mutex_init(korp_mutex *mutex) { *mutex = 0; return 0; }
 int os_mutex_destroy(korp_mutex *mutex) { (void)mutex; return 0; }
 int os_mutex_lock(korp_mutex *mutex) { (void)mutex; return 0; }
