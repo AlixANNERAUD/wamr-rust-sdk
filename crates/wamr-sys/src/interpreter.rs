@@ -7,6 +7,13 @@ pub type Instance = *mut c_void;
 pub type Execution = *mut c_void;
 pub type Function = *mut c_void;
 
+/// Every import is a linked function.
+pub const IMPORTS_LINKED: u32 = 0;
+/// A function import has no matching native symbol.
+pub const IMPORTS_UNLINKED: u32 = 1;
+/// The module imports a memory, a table or a global.
+pub const IMPORTS_UNSUPPORTED: u32 = 2;
+
 #[repr(C)]
 pub struct NativeSymbol {
     pub name: *const c_char,
@@ -29,7 +36,7 @@ extern "C" {
         error: *mut c_char,
         error_size: u32,
     ) -> Module;
-    pub fn wamr_sdk_imports_linked(module: Module) -> bool;
+    pub fn wamr_sdk_check_imports(module: Module) -> u32;
     pub fn wasm_runtime_unload(module: Module);
     pub fn wamr_sdk_memory_has_maximum(module: Module) -> bool;
     pub fn wamr_sdk_instantiate(

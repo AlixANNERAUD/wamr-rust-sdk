@@ -23,7 +23,10 @@ pub enum Error {
     Registration,
     SourceSize,
     Load(String),
+    /// A function import has no host function with its name and type.
     UnlinkedImport,
+    /// The module imports a memory, a table or a global.
+    UnsupportedImport,
     Instantiation(String),
     /// The memory declares no maximum, and the host gave none.
     UnboundedMemory,
@@ -124,10 +127,11 @@ impl<T> Runtime<T> {
             _runtime: self,
         };
         // SAFETY: The loaded module is live and the native registry is unchanged.
-        if !unsafe { raw::wamr_sdk_imports_linked(module) } {
-            return Err(Error::UnlinkedImport);
+        match unsafe { raw::wamr_sdk_check_imports(module) } {
+            raw::IMPORTS_LINKED => Ok(loaded),
+            raw::IMPORTS_UNSUPPORTED => Err(Error::UnsupportedImport),
+            _ => Err(Error::UnlinkedImport),
         }
-        Ok(loaded)
     }
 }
 

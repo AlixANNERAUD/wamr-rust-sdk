@@ -38,19 +38,22 @@ wamr_sdk_initialize(void)
     return wasm_runtime_full_init(&options);
 }
 
-bool
-wamr_sdk_imports_linked(wasm_module_t module)
+/* The results match the `IMPORTS_` constants of the Rust bindings. */
+uint32_t
+wamr_sdk_check_imports(wasm_module_t module)
 {
     int32_t count = wasm_runtime_get_import_count(module);
     if (count < 0)
-        return false;
+        return 1;
     for (int32_t index = 0; index < count; ++index) {
         wasm_import_t import = { 0 };
         wasm_runtime_get_import_type(module, index, &import);
-        if (import.kind != WASM_IMPORT_EXPORT_KIND_FUNC || !import.linked)
-            return false;
+        if (import.kind != WASM_IMPORT_EXPORT_KIND_FUNC)
+            return 2;
+        if (!import.linked)
+            return 1;
     }
-    return true;
+    return 0;
 }
 
 bool

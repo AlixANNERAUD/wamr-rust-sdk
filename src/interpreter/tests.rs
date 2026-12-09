@@ -359,3 +359,36 @@ fn a_memory_without_a_maximum_needs_a_host_limit() {
         assert!(module.instantiate((), STACK_SIZE, 0).is_ok());
     }
 }
+
+#[test]
+fn an_unknown_function_import_is_unlinked() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    for text in [
+        r#"(module (import "host" "missing" (func)))"#,
+        r#"(module (import "other" "wait" (func (param i32 i64) (result i32))))"#,
+        r#"(module (import "host" "wait" (func (param i32))))"#,
+    ] {
+        assert!(matches!(
+            runtime.load(parse(text)),
+            Err(Error::UnlinkedImport)
+        ));
+    }
+}
+
+#[test]
+fn memory_table_and_global_imports_are_unsupported() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    for text in [
+        r#"(module (import "host" "memory" (memory 1 1)))"#,
+        r#"(module (import "host" "table" (table 1 funcref)))"#,
+        r#"(module (import "host" "global" (global i32)))"#,
+    ] {
+        let result = runtime.load(parse(text)).map(|_| ());
+        assert!(
+            matches!(result, Err(Error::UnsupportedImport)),
+            "{text}: {result:?}"
+        );
+    }
+}
