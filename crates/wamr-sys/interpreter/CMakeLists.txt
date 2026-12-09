@@ -60,3 +60,7 @@ if (WAMR_BARE_METAL)
 endif ()
 add_library(wamr_interpreter STATIC interpreter.c ${WAMR_RUNTIME_LIB_SOURCE})
 target_compile_options(wamr_interpreter PRIVATE -Oz -ffunction-sections -fdata-sections)
+# The classic interpreter looks up block addresses in the loader at run time.
+# Clang makes that lookup slow with -Oz.
+set_source_files_properties("${WAMR_ROOT_DIR}/core/iwasm/interpreter/wasm_loader.c"
+  PROPERTIES COMPILE_OPTIONS -Os)
