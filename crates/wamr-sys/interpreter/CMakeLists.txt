@@ -9,7 +9,8 @@ if (WAMR_BARE_METAL)
   set(SHARED_PLATFORM_CONFIG "${CMAKE_CURRENT_LIST_DIR}/platform.cmake")
   get_filename_component(WAMR_PACKAGE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
   add_compile_options(-ffreestanding -nostdlibinc
-    -ffile-prefix-map=${WAMR_PACKAGE_DIRECTORY}=wamr-sys)
+    -ffile-prefix-map=${WAMR_PACKAGE_DIRECTORY}=wamr-sys
+    -ffile-prefix-map=${CMAKE_BINARY_DIR}=wamr-build)
 endif ()
 if (WAMR_XTENSA_CPU)
   add_compile_options(-mcpu=${WAMR_XTENSA_CPU})
