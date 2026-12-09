@@ -254,6 +254,7 @@ fn build_interpreter(wamr_root: &Path) {
     let architecture = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let operating_system = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let bare_metal = operating_system == "none";
+    let thin_lto = env::var("WAMR_THIN_LTO").as_deref() == Ok("1");
     let mut configuration = Config::new("interpreter");
     configuration
         .define("WAMR_ROOT_DIR", wamr_root)
@@ -284,6 +285,12 @@ fn build_interpreter(wamr_root: &Path) {
                 .define("WAMR_BUILD_TARGET", "XTENSA")
                 .define("WAMR_XTENSA_CPU", cpu);
             if cpu == "esp32" {
+                // Clang passes the PSRAM workaround as backend options. Bitcode
+                // does not record them, so a link without them drops the fix.
+                assert!(
+                    !thin_lto,
+                    "WAMR_THIN_LTO=1 is not supported on the esp32: ThinLTO can drop the PSRAM cache workaround. Unset WAMR_THIN_LTO"
+                );
                 configuration.define("WAMR_XTENSA_ESP32", "1");
             }
         }
@@ -316,14 +323,7 @@ fn build_interpreter(wamr_root: &Path) {
     }
     let output = configuration
         .out_dir(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("interpreter"))
-        .define(
-            "WAMR_THIN_LTO",
-            if env::var("WAMR_THIN_LTO").as_deref() == Ok("1") {
-                "1"
-            } else {
-                "0"
-            },
-        )
+        .define("WAMR_THIN_LTO", if thin_lto { "1" } else { "0" })
         .build_target("wamr_interpreter")
         .build();
     println!("cargo:rustc-link-search=native={}/build", output.display());

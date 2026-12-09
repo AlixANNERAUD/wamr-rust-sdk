@@ -229,9 +229,10 @@ panic handler.
 
 For cross-language ThinLTO, set `WAMR_THIN_LTO=1`, enable
 `-Clinker-plugin-lto` for Rust and select a linker that supports the target
-and the LLVM bitcode produced by both compilers. On the classic ESP32, give
-the linker backend `-mfix-esp32-psram-cache-issue` and
-`-mfix-esp32-psram-cache-strategy=memw` as LLVM options.
+and the LLVM bitcode produced by both compilers. The build refuses
+`WAMR_THIN_LTO=1` on the classic ESP32. Clang passes the PSRAM cache
+workaround as backend options that the bitcode does not record, so
+ThinLTO can drop the workaround without an error.
 
 Declare your native imports in static `HostModule<T>` tables and create a
 `Runtime<T>` for them. Several runtimes, modules and instances can be live. A
