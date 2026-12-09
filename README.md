@@ -228,7 +228,8 @@ export WAMR_CPU_FLAGS="-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=har
 The build compiles the WAMR loader with `-Os` and the rest of the profile
 with `-Oz`. The classic interpreter looks up block addresses in the loader at
 run time, and clang makes that lookup slow at `-Oz`. The loader at `-Os` costs
-536 bytes of flash and saves 25% of the evaluation cycles. The build stays
+536 bytes of flash and saves 25% of the evaluation cycles, compared with the
+clang `-Oz` build. The build stays
 smaller than the GCC build.
 
 These results come from a Calculator evaluation of `2 + 3 =` in Espressif

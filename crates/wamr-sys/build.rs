@@ -297,8 +297,14 @@ fn build_interpreter(wamr_root: &Path) {
                     !thin_lto,
                     "WAMR_THIN_LTO=1 is not supported on the esp32: ThinLTO can drop the PSRAM cache workaround. Unset WAMR_THIN_LTO"
                 );
+                // CMake removes quotes and backslashes when it splits the
+                // flags, so remove them before the check.
+                let unquoted_flags: String = cpu_flags
+                    .chars()
+                    .filter(|character| !matches!(character, '"' | '\'' | '\\'))
+                    .collect();
                 assert!(
-                    !cpu_flags.split_whitespace().any(|flag| flag.starts_with("-flto")),
+                    !unquoted_flags.contains("-flto"),
                     "WAMR_CPU_FLAGS must not enable LTO on the esp32: LTO can drop the PSRAM cache workaround"
                 );
                 configuration.define("WAMR_XTENSA_ESP32", "1");
