@@ -127,8 +127,9 @@ impl<T> HostFunction<T> {
 
 unsafe extern "C" fn call<T>(execution: raw::Execution, slots: *mut u64) {
     // SAFETY: WAMR calls this thunk with the attachment registered for the exact
-    // import signature and with the instance owned by Runtime<T>. The supported
-    // profile permits only synchronous imports and no guest threads or reentry.
+    // import signature. A module links only to the symbols of the Runtime<T> that
+    // loads it, so the data of its instances is a T. The supported profile permits
+    // only synchronous imports and no guest threads or reentry.
     unsafe {
         let attachment = raw::wasm_runtime_get_function_attachment(execution);
         let function = &*attachment.cast::<HostFunction<T>>();

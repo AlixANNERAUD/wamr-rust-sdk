@@ -12,13 +12,11 @@ use wamr_sys::interpreter as raw;
 
 pub use host::{Arguments, Caller, HostFunction, HostModule, Parameter};
 
-static IN_USE: AtomicBool = AtomicBool::new(false);
 const ERROR_CAPACITY: u32 = 256;
 
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    Busy,
     Initialization,
     Registration,
     SourceSize,
@@ -53,45 +51,99 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-/// Owns the interpreter and its native symbols. Only one runtime can be live.
+/// Serializes the writes to the global state of the interpreter: its user count
+/// and its registry of native symbols.
+static GLOBAL_LOCKED: AtomicBool = AtomicBool::new(false);
+
+struct GlobalLock;
+
+impl GlobalLock {
+    fn acquire() -> Self {
+        while GLOBAL_LOCKED.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for GlobalLock {
+    fn drop(&mut self) {
+        GLOBAL_LOCKED.store(false, Ordering::Release);
+    }
+}
+
+/// The native symbols of one host module, registered while this value lives.
+struct Registration {
+    name: &'static CStr,
+    symbols: Vec<raw::NativeSymbol>,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        // SAFETY: This array is registered under this name, and the owner holds the lock.
+        unsafe {
+            raw::wasm_runtime_unregister_natives(self.name.as_ptr(), self.symbols.as_mut_ptr())
+        };
+    }
+}
+
+/// A set of host imports for the shared interpreter.
 ///
-/// The runtime and its instances stay on the thread that created them.
+/// Several runtimes can be live. The first one initializes the interpreter and
+/// the last one destroys it. A runtime links its modules to its own imports
+/// only, so two runtimes can give one import name different functions and data
+/// types.
+///
+/// Each instance has its own memory, host data, budget and suspended call.
+/// Instances can be suspended at the same time and resumed in any order.
+///
+/// A runtime, its modules and its instances stay on the thread that created
+/// them. [`Runtime::new`], [`Runtime::load`] and the drop of a runtime take a
+/// spin lock. No guest code and no host import runs under it. Do not use these
+/// operations in a context that can preempt another user of them on the same
+/// core, such as an interrupt handler.
 pub struct Runtime<T: 'static> {
-    symbols: Vec<Vec<raw::NativeSymbol>>,
+    imports: &'static [HostModule<T>],
     signatures: Vec<CString>,
-    marker: PhantomData<fn(&mut T)>,
+    marker: PhantomData<*mut T>,
 }
 
 impl<T> Runtime<T> {
-    pub fn new(modules: &'static [HostModule<T>]) -> Result<Self, Error> {
-        if IN_USE.swap(true, Ordering::Acquire) {
-            return Err(Error::Busy);
-        }
-        // SAFETY: The exclusive runtime flag covers initialization through destruction.
+    pub fn new(imports: &'static [HostModule<T>]) -> Result<Self, Error> {
+        let signatures = imports
+            .iter()
+            .flat_map(|module| module.functions)
+            .map(HostFunction::signature)
+            .collect();
+        let _lock = GlobalLock::acquire();
+        // SAFETY: The lock serializes this with destruction. The interpreter counts its users.
         if !unsafe { raw::wamr_sdk_initialize() } {
-            IN_USE.store(false, Ordering::Release);
             return Err(Error::Initialization);
         }
-        let mut runtime = Self {
-            symbols: Vec::new(),
-            signatures: Vec::new(),
+        Ok(Self {
+            imports,
+            signatures,
             marker: PhantomData,
-        };
-        for module in modules {
-            let mut symbols = Vec::new();
-            for function in module.functions {
-                let signature = function.signature();
-                symbols.push(function.symbol(&signature));
-                runtime.signatures.push(signature);
-            }
+        })
+    }
+
+    /// Registers the imports. The caller must hold the lock until the result drops.
+    fn register(&self) -> Result<Vec<Registration>, Error> {
+        let mut signatures = self.signatures.iter();
+        let mut registrations = Vec::with_capacity(self.imports.len());
+        for module in self.imports {
+            let mut symbols: Vec<_> = module
+                .functions
+                .iter()
+                .zip(signatures.by_ref())
+                .map(|(function, signature)| function.symbol(signature))
+                .collect();
             if symbols.is_empty() {
                 continue;
             }
             let count = u32::try_from(symbols.len()).map_err(|_| Error::Registration)?;
-            runtime.symbols.push(symbols);
-            let symbols = runtime.symbols.last_mut().unwrap();
-            // SAFETY: WAMR may sort this array. The runtime keeps the names, signatures,
-            // attachments, and array alive until it destroys the registry.
+            // SAFETY: WAMR may sort this array. The registration keeps it until it
+            // unregisters it. The module name and the signatures outlive the module.
             if !unsafe {
                 raw::wasm_runtime_register_natives_raw(
                     module.name.as_ptr(),
@@ -101,22 +153,32 @@ impl<T> Runtime<T> {
             } {
                 return Err(Error::Registration);
             }
+            registrations.push(Registration {
+                name: module.name,
+                symbols,
+            });
         }
-        Ok(runtime)
+        Ok(registrations)
     }
 
     pub fn load(&self, mut source: Vec<u8>) -> Result<Module<'_, T>, Error> {
         let size = u32::try_from(source.len()).map_err(|_| Error::SourceSize)?;
         let mut error = [0; ERROR_CAPACITY as usize];
-        // SAFETY: The interpreter validates and may edit the source. It keeps references
-        // into the source until unload, so the returned module owns the source.
-        let module = unsafe {
-            raw::wasm_runtime_load(
-                source.as_mut_ptr(),
-                size,
-                error.as_mut_ptr(),
-                ERROR_CAPACITY,
-            )
+        let module = {
+            // The interpreter links the imports while it loads. The symbols of this
+            // runtime are the only ones registered during that time.
+            let _lock = GlobalLock::acquire();
+            let _registrations = self.register()?;
+            // SAFETY: The interpreter validates and may edit the source. It keeps
+            // references into the source until unload, so the module owns the source.
+            unsafe {
+                raw::wasm_runtime_load(
+                    source.as_mut_ptr(),
+                    size,
+                    error.as_mut_ptr(),
+                    ERROR_CAPACITY,
+                )
+            }
         };
         if module.is_null() {
             return Err(Error::Load(error_message(&error)));
@@ -126,7 +188,7 @@ impl<T> Runtime<T> {
             _source: source,
             _runtime: self,
         };
-        // SAFETY: The loaded module is live and the native registry is unchanged.
+        // SAFETY: The loaded module is live.
         match unsafe { raw::wamr_sdk_check_imports(module) } {
             raw::IMPORTS_LINKED => Ok(loaded),
             raw::IMPORTS_UNSUPPORTED => Err(Error::UnsupportedImport),
@@ -137,9 +199,10 @@ impl<T> Runtime<T> {
 
 impl<T> Drop for Runtime<T> {
     fn drop(&mut self) {
-        // SAFETY: All modules and instances borrow the runtime and have already dropped.
+        let _lock = GlobalLock::acquire();
+        // SAFETY: The modules and instances of this runtime borrow it and have dropped.
+        // The interpreter destroys its state when the last user leaves.
         unsafe { raw::wasm_runtime_destroy() };
-        IN_USE.store(false, Ordering::Release);
     }
 }
 

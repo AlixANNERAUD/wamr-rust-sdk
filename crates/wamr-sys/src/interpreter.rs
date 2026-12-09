@@ -30,6 +30,10 @@ extern "C" {
         symbols: *mut NativeSymbol,
         count: u32,
     ) -> bool;
+    pub fn wasm_runtime_unregister_natives(
+        module: *const c_char,
+        symbols: *mut NativeSymbol,
+    ) -> bool;
     pub fn wasm_runtime_load(
         source: *mut u8,
         size: u32,

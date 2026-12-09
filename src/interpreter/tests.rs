@@ -49,13 +49,6 @@ fn pause(mut caller: Caller<'_, Vec<usize>>, _: Arguments<'_>) -> i32 {
 }
 
 #[test]
-fn a_second_runtime_is_busy() {
-    let _serial = serial();
-    let _runtime = Runtime::<()>::new(&[]).unwrap();
-    assert!(matches!(Runtime::<()>::new(&[]), Err(Error::Busy)));
-}
-
-#[test]
 fn resume_continues_after_a_suspending_import_with_its_result() {
     let _serial = serial();
     let runtime = Runtime::new(WAIT).unwrap();
@@ -390,5 +383,198 @@ fn memory_table_and_global_imports_are_unsupported() {
             matches!(result, Err(Error::UnsupportedImport)),
             "{text}: {result:?}"
         );
+    }
+}
+
+/// The host data of one guest in the tests that interleave guests.
+struct Guest {
+    offset: i32,
+    steps: Vec<i32>,
+}
+
+impl Guest {
+    fn new(offset: i32) -> Self {
+        Self {
+            offset,
+            steps: vec![],
+        }
+    }
+}
+
+static STEP: &[HostModule<Guest>] = &[HostModule {
+    name: c"host",
+    functions: &[HostFunction::new(c"step", &[Parameter::I32], true, step)],
+}];
+
+fn step(mut caller: Caller<'_, Guest>, arguments: Arguments<'_>) -> i32 {
+    let argument = arguments.i32(0).unwrap();
+    caller.data_mut().steps.push(argument);
+    caller.suspend();
+    caller.data().offset + argument
+}
+
+/// Suspends three times, once below a second WebAssembly frame, and keeps
+/// values in locals across the suspensions.
+const STEPS: &str = r#"(module
+    (import "host" "step" (func $step (param i32) (result i32)))
+    (memory 1 1)
+    (func $nested (param $base i32) (result i32) (local $kept i32)
+        (local.set $kept (i32.add (local.get $base) (i32.const 1000)))
+        (i32.add (local.get $kept) (call $step (i32.const 2))))
+    (func (export "_start") (local $first i32)
+        (local.set $first (call $step (i32.const 1)))
+        (i32.store (i32.const 0) (call $nested (local.get $first)))
+        (i32.store (i32.const 4) (call $step (i32.const 3))))
+)"#;
+
+fn word(instance: &mut Instance<'_, '_, Guest>, index: usize) -> u32 {
+    let memory = instance.data_and_memory().unwrap().1;
+    u32::from_le_bytes(memory[4 * index..][..4].try_into().unwrap())
+}
+
+#[test]
+fn two_suspended_instances_resume_in_turn() {
+    let _serial = serial();
+    // Two runtimes register the same imports.
+    let runtime_a = Runtime::new(STEP).unwrap();
+    let runtime_b = Runtime::new(STEP).unwrap();
+    let module_a = runtime_a.load(parse(STEPS)).unwrap();
+    let module_b = runtime_b.load(parse(STEPS)).unwrap();
+    let mut a = module_a
+        .instantiate(Guest::new(100), STACK_SIZE, 0)
+        .unwrap();
+    let mut b = module_b
+        .instantiate(Guest::new(200), STACK_SIZE, 0)
+        .unwrap();
+
+    assert_eq!(a.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(b.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(a.data().steps, [1]);
+    assert_eq!(b.data().steps, [1]);
+
+    assert_eq!(a.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(b.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(a.data().steps, [1, 2]);
+    assert_eq!(b.data().steps, [1, 2]);
+    assert_eq!((word(&mut a, 0), word(&mut b, 0)), (0, 0));
+
+    assert_eq!(a.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!((word(&mut a, 0), word(&mut b, 0)), (101 + 1000 + 102, 0));
+    assert_eq!(b.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(word(&mut b, 0), 201 + 1000 + 202);
+    assert_eq!(a.data().steps, [1, 2, 3]);
+    assert_eq!(b.data().steps, [1, 2, 3]);
+
+    assert_eq!(a.resume(BUDGET).unwrap(), Call::Complete);
+    assert_eq!((word(&mut a, 1), word(&mut b, 1)), (103, 0));
+    assert_eq!(b.resume(BUDGET).unwrap(), Call::Complete);
+    assert_eq!(word(&mut b, 1), 203);
+}
+
+#[test]
+fn instances_of_one_module_have_their_own_budget_and_memory() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (memory 1 1)
+            (func (export "_start") (local $count i32)
+                (loop $again
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                    (i32.store (i32.const 0) (local.get $count))
+                    (br_if $again (i32.lt_u (local.get $count) (i32.const 100)))))
+        )"#,
+        ))
+        .unwrap();
+    let mut slow = module.instantiate((), STACK_SIZE, 0).unwrap();
+    let mut fast = module.instantiate((), STACK_SIZE, 0).unwrap();
+    let small = NonZeroU32::new(50).unwrap();
+    let large = NonZeroU32::new(10_000).unwrap();
+
+    assert_eq!(slow.call(c"_start", small).unwrap(), Call::Suspended);
+    assert_eq!(fast.call(c"_start", large).unwrap(), Call::Complete);
+    assert_eq!(fast.data_and_memory().unwrap().1[0], 100);
+    let reached = slow.data_and_memory().unwrap().1[0];
+    assert!(reached > 0 && reached < 100);
+    assert_eq!(slow.resume(large).unwrap(), Call::Complete);
+    assert_eq!(slow.data_and_memory().unwrap().1[0], 100);
+}
+
+#[test]
+fn runtimes_with_the_same_import_names_link_their_own_functions() {
+    // The same module and name as `STEP`, with another data type.
+    static OTHER: &[HostModule<Vec<u64>>] = &[HostModule {
+        name: c"host",
+        functions: &[HostFunction::new(c"step", &[Parameter::I32], true, other)],
+    }];
+
+    fn other(mut caller: Caller<'_, Vec<u64>>, arguments: Arguments<'_>) -> i32 {
+        caller.data_mut().push(arguments.i32(0).unwrap() as u64);
+        0
+    }
+
+    let _serial = serial();
+    let first = Runtime::new(STEP).unwrap();
+    let second = Runtime::new(OTHER).unwrap();
+    let source = r#"(module
+        (import "host" "step" (func $step (param i32) (result i32)))
+        (func (export "_start") (drop (call $step (i32.const 5))))
+    )"#;
+    // Load in the opposite order of creation, then once more in turn.
+    let second_module = second.load(parse(source)).unwrap();
+    let first_module = first.load(parse(source)).unwrap();
+    let again = second.load(parse(source)).unwrap();
+
+    let mut a = first_module
+        .instantiate(Guest::new(0), STACK_SIZE, 0)
+        .unwrap();
+    let mut b = second_module.instantiate(vec![], STACK_SIZE, 0).unwrap();
+    let mut c = again.instantiate(vec![1], STACK_SIZE, 0).unwrap();
+    assert_eq!(a.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(b.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert_eq!(c.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert_eq!(a.data().steps, [5]);
+    assert_eq!(b.data(), &[5]);
+    assert_eq!(c.data(), &[1, 5]);
+}
+
+#[test]
+fn a_suspended_instance_survives_the_drop_of_another_runtime() {
+    let _serial = serial();
+    let first = Runtime::new(STEP).unwrap();
+    let second = Runtime::new(STEP).unwrap();
+    let module = second.load(parse(STEPS)).unwrap();
+    let mut instance = module.instantiate(Guest::new(0), STACK_SIZE, 0).unwrap();
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+
+    drop(first);
+    while instance.resume(BUDGET).unwrap() == Call::Suspended {}
+    assert_eq!(word(&mut instance, 1), 3);
+}
+
+#[test]
+fn threads_can_create_and_use_runtimes_at_the_same_time() {
+    let _serial = serial();
+    let threads: Vec<_> = (0..4)
+        .map(|thread| {
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    let runtime = Runtime::new(STEP).unwrap();
+                    let module = runtime.load(parse(STEPS)).unwrap();
+                    let mut instance = module
+                        .instantiate(Guest::new(thread), STACK_SIZE, 0)
+                        .unwrap();
+                    let mut call = instance.call(c"_start", BUDGET).unwrap();
+                    while call == Call::Suspended {
+                        call = instance.resume(BUDGET).unwrap();
+                    }
+                    assert_eq!(word(&mut instance, 1), thread as u32 + 3);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
     }
 }
