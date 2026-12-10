@@ -43,6 +43,7 @@ component_dirs = ["./crates/wamr-sys/wasm-micro-runtime/build-scripts/esp-idf"]
 
 [features]
 interpreter = ["wamr-sys/interpreter", "dep:portable-atomic"]
+fast_interpreter = ["wamr-sys/fast_interpreter", "dep:portable-atomic"]
 custom-section = ["wamr-sys/custom-section"]
 dump-call-stack = ["wamr-sys/dump-call-stack"]
 esp-idf = ["esp-idf-sys", "wamr-sys/esp-idf"]

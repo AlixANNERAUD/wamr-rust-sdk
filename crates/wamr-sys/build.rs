@@ -229,7 +229,7 @@ fn main() {
     let wamr_root = wamr_root.join("wasm-micro-runtime");
     assert!(wamr_root.exists());
 
-    if cfg!(feature = "interpreter") {
+    if cfg!(any(feature = "interpreter", feature = "fast_interpreter")) {
         for name in [
             "WAMR_C_COMPILER",
             "WAMR_ESP_CLANG",
@@ -240,7 +240,7 @@ fn main() {
         }
         println!("cargo:rerun-if-changed=interpreter");
         println!("cargo:rerun-if-changed=wasm-micro-runtime");
-        build_interpreter(&wamr_root);
+        build_interpreter(&wamr_root, cfg!(feature = "fast_interpreter"));
         return;
     }
 
@@ -254,7 +254,7 @@ fn main() {
     generate_bindings(&wamr_root);
 }
 
-fn build_interpreter(wamr_root: &Path) {
+fn build_interpreter(wamr_root: &Path, fast_interpreter: bool) {
     let target = env::var("TARGET").unwrap();
     let architecture = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let operating_system = env::var("CARGO_CFG_TARGET_OS").unwrap();
@@ -285,7 +285,7 @@ fn build_interpreter(wamr_root: &Path) {
         ("none", "xtensa") => {
             let cpu = match target.split('-').nth(1) {
                 Some(cpu @ ("esp32" | "esp32s3")) => cpu,
-                _ => panic!("The classic interpreter profile does not support {target}"),
+                _ => panic!("The interpreter profile does not support {target}"),
             };
             configuration
                 .define("WAMR_BUILD_TARGET", "XTENSA")
@@ -332,7 +332,7 @@ fn build_interpreter(wamr_root: &Path) {
                     .define("CMAKE_ASM_COMPILER_TARGET", &target);
             }
         }
-        _ => panic!("The classic interpreter profile does not support {target}"),
+        _ => panic!("The interpreter profile does not support {target}"),
     }
 
     if bare_metal {
@@ -354,6 +354,7 @@ fn build_interpreter(wamr_root: &Path) {
         .out_dir(
             PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(build_directory_name(&compiler)),
         )
+        .define("WAMR_BUILD_FAST_INTERP", if fast_interpreter { "1" } else { "0" })
         .define("WAMR_THIN_LTO", if thin_lto { "1" } else { "0" })
         .build_target("wamr_interpreter")
         .build();

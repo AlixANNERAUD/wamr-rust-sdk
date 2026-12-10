@@ -9,9 +9,12 @@
 #![allow(non_snake_case)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
-#[cfg(feature = "interpreter")]
+#[cfg(all(feature = "interpreter", feature = "fast_interpreter"))]
+compile_error!("the classic and fast interpreter features are mutually exclusive");
+
+#[cfg(any(feature = "interpreter", feature = "fast_interpreter"))]
 pub mod interpreter;
 
-// This matches bindgen::Builder output
-#[cfg(not(feature = "interpreter"))]
+// This matches bindgen::Builder output.
+#[cfg(not(any(feature = "interpreter", feature = "fast_interpreter")))]
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
