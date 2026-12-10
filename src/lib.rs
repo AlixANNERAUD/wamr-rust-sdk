@@ -18,9 +18,6 @@
     doc = include_str!("standard.md")
 )]
 
-#[cfg(all(feature = "interpreter", feature = "fast_interpreter"))]
-compile_error!("the classic and fast interpreter features are mutually exclusive");
-
 #[cfg(any(feature = "interpreter", feature = "fast_interpreter"))]
 extern crate alloc;
 

@@ -263,8 +263,8 @@ It supports instruction metering, suspended calls and resume, custom page
 sizes, fixed linear memory and `return_call`. It uses more memory and takes
 longer to load than the classic interpreter.
 
-The fast and classic interpreter features are mutually exclusive. The default
-build does not enable either interpreter profile.
+The fast profile includes the interpreter feature and selects the fast
+implementation. The default build does not enable either interpreter profile.
 
 ```sh
 cargo test --workspace --features fast_interpreter
