@@ -35,6 +35,7 @@ cmake = "0.1"
 
 [features]
 interpreter = []
+fast_interpreter = []
 custom-section = []
 dump-call-stack = []
 esp-idf = []

@@ -3,20 +3,33 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  */
 
-#![cfg_attr(feature = "interpreter", no_std)]
-#![cfg_attr(feature = "interpreter", doc = "An allocator-backed classic WebAssembly interpreter.")]
+#![cfg_attr(any(feature = "interpreter", feature = "fast_interpreter"), no_std)]
+#![cfg_attr(
+    feature = "interpreter",
+    doc = "An allocator-backed classic WebAssembly interpreter."
+)]
+#![cfg_attr(
+    feature = "fast_interpreter",
+    doc = "An allocator-backed fast WebAssembly interpreter."
+)]
 
-#![cfg_attr(not(feature = "interpreter"), doc = include_str!("standard.md"))]
+#![cfg_attr(
+    not(any(feature = "interpreter", feature = "fast_interpreter")),
+    doc = include_str!("standard.md")
+)]
 
-#[cfg(feature = "interpreter")]
+#[cfg(all(feature = "interpreter", feature = "fast_interpreter"))]
+compile_error!("the classic and fast interpreter features are mutually exclusive");
+
+#[cfg(any(feature = "interpreter", feature = "fast_interpreter"))]
 extern crate alloc;
 
-#[cfg(feature = "interpreter")]
+#[cfg(any(feature = "interpreter", feature = "fast_interpreter"))]
 pub mod interpreter;
 
-#[cfg(not(feature = "interpreter"))]
+#[cfg(not(any(feature = "interpreter", feature = "fast_interpreter")))]
 mod standard;
-#[cfg(not(feature = "interpreter"))]
+#[cfg(not(any(feature = "interpreter", feature = "fast_interpreter")))]
 pub use standard::*;
 
 pub use wamr_sys as sys;

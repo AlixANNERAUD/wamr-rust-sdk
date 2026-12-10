@@ -254,6 +254,22 @@ panic handler.
 and a host test of the private C library. The host test compiles the library
 with `WAMR_C_COMPILER`, or `clang`.
 
+## Fast interpreter profile
+
+Enable `fast_interpreter` to build WAMR's fast interpreter and use
+`wamr_rust_sdk::interpreter` with `alloc`. The fast interpreter translates each
+module into an internal instruction representation in memory before execution.
+It supports instruction metering, suspended calls and resume, custom page
+sizes, fixed linear memory and `return_call`. It uses more memory and takes
+longer to load than the classic interpreter.
+
+The fast and classic interpreter features are mutually exclusive. The default
+build does not enable either interpreter profile.
+
+```sh
+cargo test --workspace --features fast_interpreter
+```
+
 For cross-language ThinLTO, set `WAMR_THIN_LTO=1`, enable
 `-Clinker-plugin-lto` for Rust and select a linker that supports the target
 and the LLVM bitcode produced by both compilers. The build refuses
