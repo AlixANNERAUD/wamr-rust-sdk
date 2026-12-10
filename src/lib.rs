@@ -5,7 +5,7 @@
 
 #![cfg_attr(any(feature = "interpreter", feature = "fast_interpreter"), no_std)]
 #![cfg_attr(
-    feature = "interpreter",
+    all(feature = "interpreter", not(feature = "fast_interpreter")),
     doc = "An allocator-backed classic WebAssembly interpreter."
 )]
 #![cfg_attr(
