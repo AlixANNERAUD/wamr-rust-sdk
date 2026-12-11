@@ -664,3 +664,66 @@ fn an_import_with_several_results_is_unlinked() {
         );
     }
 }
+
+#[cfg(feature = "host-output")]
+mod host_output {
+    use super::*;
+    use core::ffi::{c_char, c_int, VaList};
+
+    extern "C" {
+        fn vsnprintf(
+            buffer: *mut c_char,
+            size: usize,
+            format: *const c_char,
+            list: VaList,
+        ) -> c_int;
+    }
+
+    static OUTPUT: Mutex<std::string::String> = Mutex::new(std::string::String::new());
+
+    /// The host function that the `host-output` feature names.
+    #[no_mangle]
+    extern "C" fn wamr_sdk_vprintf(format: *const c_char, arguments: VaList) -> c_int {
+        let mut buffer = [0 as c_char; 512];
+        // SAFETY: The buffer is large enough and WAMR passes a valid format.
+        let length = unsafe { vsnprintf(buffer.as_mut_ptr(), buffer.len(), format, arguments) };
+        // SAFETY: `vsnprintf` terminated the buffer.
+        let text = unsafe { core::ffi::CStr::from_ptr(buffer.as_ptr()) };
+        OUTPUT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_str(&text.to_string_lossy());
+        length
+    }
+
+    #[cfg(all(feature = "dump-call-stack", feature = "name-section"))]
+    #[test]
+    fn a_trap_dumps_the_call_stack_with_function_names() {
+        let _serial = serial();
+        OUTPUT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let runtime = Runtime::<()>::new(&[]).unwrap();
+        let module = runtime
+            .load(parse(
+                r#"(module
+                (func $inner unreachable)
+                (func $outer (call $inner))
+                (func (export "_start") (call $outer)))"#,
+            ))
+            .unwrap();
+        let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+        assert!(matches!(
+            instance.call(c"_start", BUDGET),
+            Err(Error::Trap(_))
+        ));
+        let output = OUTPUT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(output.contains("- inner"), "{output}");
+        assert!(output.contains("- outer"), "{output}");
+    }
+}

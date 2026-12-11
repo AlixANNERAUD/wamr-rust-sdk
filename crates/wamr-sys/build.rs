@@ -163,7 +163,7 @@ fn setup_config(
     }
 
     // STDIN/STDOUT/STDERR redirect
-    if let Ok(bh_vprintf) = env::var("WAMR_BH_VPRINTF") {
+    if let Some(bh_vprintf) = host_output_function() {
         cfg.define("WAMR_BH_VPRINTF", &bh_vprintf);
     }
 
@@ -265,7 +265,25 @@ fn build_interpreter(wamr_root: &Path, fast_interpreter: bool) {
     configuration
         .define("WAMR_ROOT_DIR", wamr_root)
         .define("CMAKE_TRY_COMPILE_TARGET_TYPE", "STATIC_LIBRARY")
+        .define(
+            "WAMR_BUILD_DUMP_CALL_STACK",
+            feature_flag(cfg!(feature = "dump-call-stack")),
+        )
+        .define(
+            "WAMR_BUILD_CUSTOM_NAME_SECTION",
+            feature_flag(cfg!(feature = "name-section")),
+        )
+        .define(
+            "WAMR_BUILD_LOAD_CUSTOM_SECTION",
+            feature_flag(cfg!(feature = "custom-section")),
+        )
+        .define("WAMR_BUILD_LOG", feature_flag(cfg!(feature = "log")))
         .no_default_flags(true);
+    // The profile sends the WAMR messages and the call stack dump to a host
+    // function only when the `host-output` feature or the environment asks.
+    if let Some(sink) = host_output_function() {
+        configuration.define("WAMR_BH_VPRINTF", sink);
+    }
 
     let cpu_flags = env::var("WAMR_CPU_FLAGS").unwrap_or_default();
     let compiler = if architecture == "xtensa" && bare_metal {
@@ -354,7 +372,10 @@ fn build_interpreter(wamr_root: &Path, fast_interpreter: bool) {
         .out_dir(
             PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(build_directory_name(&compiler)),
         )
-        .define("WAMR_BUILD_FAST_INTERP", if fast_interpreter { "1" } else { "0" })
+        .define(
+            "WAMR_BUILD_FAST_INTERP",
+            if fast_interpreter { "1" } else { "0" },
+        )
         .define("WAMR_THIN_LTO", if thin_lto { "1" } else { "0" })
         .build_target("wamr_interpreter")
         .build();
@@ -364,6 +385,25 @@ fn build_interpreter(wamr_root: &Path, fast_interpreter: bool) {
     if !bare_metal {
         println!("cargo:rustc-link-lib=m");
         println!("cargo:rustc-link-lib=pthread");
+    }
+}
+
+fn feature_flag(enabled: bool) -> &'static str {
+    if enabled {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+/// The name of the host function that receives the WAMR output: the
+/// `WAMR_BH_VPRINTF` environment variable, or `wamr_sdk_vprintf` with the
+/// `host-output` feature.
+fn host_output_function() -> Option<String> {
+    match env::var("WAMR_BH_VPRINTF") {
+        Ok(name) if !name.is_empty() => Some(name),
+        _ if cfg!(feature = "host-output") => Some("wamr_sdk_vprintf".into()),
+        _ => None,
     }
 }
 

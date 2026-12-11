@@ -254,6 +254,32 @@ panic handler.
 and a host test of the private C library. The host test compiles the library
 with `WAMR_C_COMPILER`, or `clang`.
 
+### Diagnostics
+
+The interpreter profiles forward four features to the WAMR C options. All are
+off by default, and the default build is unchanged.
+
+| Feature | WAMR option |
+| --- | --- |
+| `dump-call-stack` | `WASM_ENABLE_DUMP_CALL_STACK`: WAMR dumps the guest call stack when a guest traps |
+| `name-section` | `WASM_ENABLE_CUSTOM_NAME_SECTION` (with `custom-section`): the call stack shows function names |
+| `log` | `WASM_ENABLE_LOG`: WAMR emits its log messages |
+| `host-output` | `BH_VPRINTF`: WAMR sends its messages and the call stack dump to the host |
+
+Without `host-output`, the profile discards the output of WAMR. With it, the
+embedding program must define this function with a C variable argument list:
+
+```rust
+#[no_mangle]
+extern "C" fn wamr_sdk_vprintf(format: *const c_char, arguments: VaList) -> c_int
+```
+
+The environment variable `WAMR_BH_VPRINTF` replaces the name of the function.
+WAMR calls the function several times for one message, for example once for the
+text and once for its newline. The function formats the C format string itself.
+The raised log level comes from `bh_log_set_verbose_level`, which the embedding
+program calls.
+
 ## Fast interpreter profile
 
 Enable `fast_interpreter` to build WAMR's fast interpreter and use
