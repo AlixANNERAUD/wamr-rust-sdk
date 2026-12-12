@@ -261,24 +261,35 @@ off by default, and the default build is unchanged.
 
 | Feature | WAMR option |
 | --- | --- |
-| `dump-call-stack` | `WASM_ENABLE_DUMP_CALL_STACK`: WAMR dumps the guest call stack when a guest traps |
-| `name-section` | `WASM_ENABLE_CUSTOM_NAME_SECTION` (with `custom-section`): the call stack shows function names |
+| `dump-call-stack` | `WASM_ENABLE_DUMP_CALL_STACK`: WAMR dumps the guest call stack when a guest traps. A suspension at the instruction limit does not dump it |
+| `name-section` | `WASM_ENABLE_CUSTOM_NAME_SECTION`: the call stack shows function names. It does not enable `WASM_ENABLE_LOAD_CUSTOM_SECTION` |
 | `log` | `WASM_ENABLE_LOG`: WAMR emits its log messages |
 | `host-output` | `BH_VPRINTF`: WAMR sends its messages and the call stack dump to the host |
 
 Without `host-output`, the profile discards the output of WAMR. With it, the
-embedding program must define this function with a C variable argument list:
+profile defines the C function `wamr_sdk_vprintf`, which WAMR calls for every
+message and for the call stack dump. The function formats the C format string
+with the C library (the private C library on a board) into a 256-byte buffer on
+the stack and truncates longer text. Then it calls this function, which the
+embedding program must define:
 
 ```rust
 #[no_mangle]
-extern "C" fn wamr_sdk_vprintf(format: *const c_char, arguments: VaList) -> c_int
+unsafe extern "C" fn wamr_sdk_write(text: *const c_char, length: usize)
 ```
 
-The environment variable `WAMR_BH_VPRINTF` replaces the name of the function.
-WAMR calls the function several times for one message, for example once for the
-text and once for its newline. The function formats the C format string itself.
-The raised log level comes from `bh_log_set_verbose_level`, which the embedding
-program calls.
+The text is not NUL terminated. WAMR calls the function several times for one
+message, for example once for the text and once for its newline, so the text can
+be empty or end with a newline. No `va_list` crosses the language boundary: the
+C compiler and the Rust compiler pass a `va_list` differently on Xtensa.
+
+The private C library does not support the conversions `%f`, `%g` and `%e`, a
+precision, the flag `-` and the length modifiers `h`, `j` and `t`. At such a
+conversion the library stops, and the host receives the text before it. The
+interpreter profile of WAMR does not use these conversions in its messages.
+
+WAMR starts with the log level warning (`BH_LOG_LEVEL_WARNING`). The embedding
+program changes it with `bh_log_set_verbose_level`.
 
 ## Fast interpreter profile
 

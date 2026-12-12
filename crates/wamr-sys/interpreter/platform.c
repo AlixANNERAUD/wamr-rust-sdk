@@ -20,8 +20,8 @@ int os_mutex_unlock(korp_mutex *mutex) { (void)mutex; return 0; }
 uint64 os_time_get_boot_us(void) { return 0; }
 
 /* With the `host-output` feature, the build defines BH_VPRINTF as the name of
-   a host function that receives the WAMR log messages and the call stack
-   dump. Without it, the output is discarded. */
+   the C function of host_output.c that receives the WAMR log messages and the
+   call stack dump. Without it, the output is discarded. */
 #ifdef BH_VPRINTF
 extern int BH_VPRINTF(const char *format, va_list arguments);
 

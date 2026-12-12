@@ -53,11 +53,13 @@ fn check_is_espidf() -> bool {
 }
 
 fn get_feature_flags() -> (String, String, String, String, String, String) {
-    let enable_custom_section = if cfg!(feature = "custom-section") {
-        "1"
-    } else {
-        "0"
-    };
+    // The full profile needs the custom section loader for the name section.
+    let enable_custom_section =
+        if cfg!(feature = "custom-section") || cfg!(feature = "name-section") {
+            "1"
+        } else {
+            "0"
+        };
     let enable_dump_call_stack = if cfg!(feature = "dump-call-stack") {
         "1"
     } else {
@@ -163,7 +165,7 @@ fn setup_config(
     }
 
     // STDIN/STDOUT/STDERR redirect
-    if let Some(bh_vprintf) = host_output_function() {
+    if let Ok(bh_vprintf) = env::var("WAMR_BH_VPRINTF") {
         cfg.define("WAMR_BH_VPRINTF", &bh_vprintf);
     }
 
@@ -279,10 +281,11 @@ fn build_interpreter(wamr_root: &Path, fast_interpreter: bool) {
         )
         .define("WAMR_BUILD_LOG", feature_flag(cfg!(feature = "log")))
         .no_default_flags(true);
-    // The profile sends the WAMR messages and the call stack dump to a host
-    // function only when the `host-output` feature or the environment asks.
-    if let Some(sink) = host_output_function() {
-        configuration.define("WAMR_BH_VPRINTF", sink);
+    // With `host-output`, the profile sends the WAMR messages and the call
+    // stack dump to the C function `wamr_sdk_vprintf` of `host_output.c`. The
+    // function formats the text and calls the host function `wamr_sdk_write`.
+    if cfg!(feature = "host-output") {
+        configuration.define("WAMR_BH_VPRINTF", "wamr_sdk_vprintf");
     }
 
     let cpu_flags = env::var("WAMR_CPU_FLAGS").unwrap_or_default();
@@ -393,17 +396,6 @@ fn feature_flag(enabled: bool) -> &'static str {
         "1"
     } else {
         "0"
-    }
-}
-
-/// The name of the host function that receives the WAMR output: the
-/// `WAMR_BH_VPRINTF` environment variable, or `wamr_sdk_vprintf` with the
-/// `host-output` feature.
-fn host_output_function() -> Option<String> {
-    match env::var("WAMR_BH_VPRINTF") {
-        Ok(name) if !name.is_empty() => Some(name),
-        _ if cfg!(feature = "host-output") => Some("wamr_sdk_vprintf".into()),
-        _ => None,
     }
 }
 

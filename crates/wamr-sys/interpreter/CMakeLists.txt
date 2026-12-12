@@ -64,6 +64,10 @@ if (WAMR_BARE_METAL)
   list(FILTER WAMR_RUNTIME_LIB_SOURCE EXCLUDE REGEX "/wasm_application[.]c$")
 endif ()
 add_library(wamr_interpreter STATIC interpreter.c ${WAMR_RUNTIME_LIB_SOURCE})
+if (DEFINED WAMR_BH_VPRINTF)
+  # The host output function formats the text and calls the host.
+  target_sources(wamr_interpreter PRIVATE host_output.c)
+endif ()
 target_compile_options(wamr_interpreter PRIVATE -Oz -ffunction-sections -fdata-sections)
 # The classic interpreter looks up block addresses in the loader at run time.
 # Clang makes that lookup slow with -Oz.

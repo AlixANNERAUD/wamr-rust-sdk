@@ -668,32 +668,20 @@ fn an_import_with_several_results_is_unlinked() {
 #[cfg(feature = "host-output")]
 mod host_output {
     use super::*;
-    use core::ffi::{c_char, c_int, VaList};
-
-    extern "C" {
-        fn vsnprintf(
-            buffer: *mut c_char,
-            size: usize,
-            format: *const c_char,
-            list: VaList,
-        ) -> c_int;
-    }
+    use core::ffi::c_char;
 
     static OUTPUT: Mutex<std::string::String> = Mutex::new(std::string::String::new());
 
-    /// The host function that the `host-output` feature names.
+    /// The host function that the C function `wamr_sdk_vprintf` calls with the
+    /// formatted text.
     #[no_mangle]
-    extern "C" fn wamr_sdk_vprintf(format: *const c_char, arguments: VaList) -> c_int {
-        let mut buffer = [0 as c_char; 512];
-        // SAFETY: The buffer is large enough and WAMR passes a valid format.
-        let length = unsafe { vsnprintf(buffer.as_mut_ptr(), buffer.len(), format, arguments) };
-        // SAFETY: `vsnprintf` terminated the buffer.
-        let text = unsafe { core::ffi::CStr::from_ptr(buffer.as_ptr()) };
+    extern "C" fn wamr_sdk_write(text: *const c_char, length: usize) {
+        // SAFETY: The C function passes a pointer to `length` readable bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(text.cast::<u8>(), length) };
         OUTPUT
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push_str(&text.to_string_lossy());
-        length
+            .push_str(&std::string::String::from_utf8_lossy(bytes));
     }
 
     #[cfg(all(feature = "dump-call-stack", feature = "name-section"))]
@@ -725,5 +713,35 @@ mod host_output {
             .clone();
         assert!(output.contains("- inner"), "{output}");
         assert!(output.contains("- outer"), "{output}");
+    }
+
+    #[cfg(feature = "dump-call-stack")]
+    #[test]
+    fn a_suspension_does_not_dump_the_call_stack() {
+        let _serial = serial();
+        OUTPUT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let runtime = Runtime::<()>::new(&[]).unwrap();
+        let module = runtime
+            .load(parse(
+                r#"(module
+                (func (export "_start") (local $count i32)
+                    (loop $again
+                        (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                        (br_if $again (i32.lt_u (local.get $count) (i32.const 1000))))))"#,
+            ))
+            .unwrap();
+        let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+        assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+        assert_eq!(instance.resume(BUDGET).unwrap(), Call::Suspended);
+
+        let output = OUTPUT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(output.is_empty(), "{output}");
     }
 }
