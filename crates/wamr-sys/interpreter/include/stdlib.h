@@ -5,17 +5,12 @@
 
 #include <stddef.h>
 
-#define abort wamr_sdk_abort
-#define abs wamr_sdk_abs
-#define bsearch wamr_sdk_bsearch
-#define qsort wamr_sdk_qsort
-
-typedef int (*wamr_sdk_compare)(const void *, const void *);
-
+/* The firmware provides these functions. */
 __attribute__((noreturn)) void abort(void);
 int abs(int value);
 void *bsearch(const void *key, const void *base, size_t count, size_t size,
-              wamr_sdk_compare compare);
-void qsort(void *base, size_t count, size_t size, wamr_sdk_compare compare);
+              int (*compare)(const void *, const void *));
+void qsort(void *base, size_t count, size_t size,
+           int (*compare)(const void *, const void *));
 
 #endif

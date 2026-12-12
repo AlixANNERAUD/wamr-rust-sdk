@@ -246,13 +246,23 @@ These are emulator results. No physical ESP32 measurement exists.
 
 The bare-metal link needs Rust's `compiler_builtins` and the embedding
 program's global allocator. The linker must provide `_stack_end` for the
-stack that runs guest calls. The profile uses private names for its C library
-routines, including math and diagnostics. Assertions and aborts call the Rust
-panic handler.
+stack that runs guest calls. Assertions call the Rust panic handler.
+
+The bare-metal link also needs a C library that defines these functions:
+
+- `abort`, which must not return;
+- `abs`, `strcmp`, `strtok_r`, `bsearch` and `qsort`;
+- `snprintf` and `vsnprintf`;
+- `memcpy`, `memmove`, `memset`, `memcmp` and `strlen`.
+
+The profile does not contain a copy of them. Xila provides them from `c_support`
+in Core (xila-project/core#1219). A firmware without a C library must link a
+library that has these names. A hosted build uses the C library of the host.
+The math functions have private names (`wamr_sdk_*`) and are in the profile.
 
 `cargo test --workspace --features interpreter` runs the interpreter tests
-and a host test of the private C library. The host test compiles the library
-with `WAMR_C_COMPILER`, or `clang`.
+and a host test of the host output function. The host test compiles the
+function with `WAMR_C_COMPILER`, or `clang`, and links the C library of the host.
 
 ### Diagnostics
 
@@ -269,7 +279,7 @@ off by default, and the default build is unchanged.
 Without `host-output`, the profile discards the output of WAMR. With it, the
 profile defines the C function `wamr_sdk_vprintf`, which WAMR calls for every
 message and for the call stack dump. The function formats the C format string
-with the C library (the private C library on a board) into a 256-byte buffer on
+with `vsnprintf` of the C library into a 256-byte buffer on
 the stack and truncates longer text. Then it calls this function, which the
 embedding program must define:
 
@@ -283,13 +293,11 @@ message, for example once for the text and once for its newline, so the text can
 be empty or end with a newline. No `va_list` crosses the language boundary: the
 C compiler and the Rust compiler pass a `va_list` differently on Xtensa.
 
-The private C library does not support the conversions `%f`, `%g` and `%e`, a
-precision, the flag `-` and the length modifiers `h`, `j` and `t`. At such a
-conversion the library stops, and the host receives the text before it. The
-messages of the interpreter profile use only supported conversions (`%d`, `%u`,
-`%x`, `%X`, `%c`, `%s`, `%p`, the length modifiers `l`, `ll` and `z`, and a
-width). The exception is the profiling helper `bh_print_time` (`%-48s`), which
-the interpreter does not call.
+The messages of the interpreter profile use the conversions `%d`, `%u`, `%x`,
+`%X`, `%c`, `%s` and `%p`, the length modifiers `l`, `ll` and `z`, and a width.
+The `vsnprintf` of the firmware must support them. The profiling helper
+`bh_print_time` (`%-48s`) needs a left alignment flag, but the interpreter does
+not call it.
 
 WAMR starts with the log level warning (`BH_LOG_LEVEL_WARNING`). The embedding
 program changes it with `bh_log_set_verbose_level`.

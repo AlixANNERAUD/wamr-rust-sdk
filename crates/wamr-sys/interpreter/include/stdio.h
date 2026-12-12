@@ -6,9 +6,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-#define snprintf wamr_sdk_snprintf
-#define vsnprintf wamr_sdk_vsnprintf
-
+/* The firmware provides these functions. */
 __attribute__((format(printf, 3, 4)))
 int snprintf(char *buffer, size_t capacity, const char *format, ...);
 __attribute__((format(printf, 3, 0)))

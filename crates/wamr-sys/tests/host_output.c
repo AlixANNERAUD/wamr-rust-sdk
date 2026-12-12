@@ -1,17 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 
-/* Host test of the host output function. It is built with the private C
- * library of the bare-metal profile, as on a board. The host function
- * receives a pointer and a length, and no variable argument list. */
+/* Host test of the host output function. It uses the C library of the host
+ * for the formatting, as the firmware uses its own. The host function receives
+ * a pointer and a length, and no variable argument list. */
 
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-
-void exit(int status) __attribute__((noreturn));
-int puts(const char *text);
 
 int wamr_sdk_vprintf(const char *format, va_list arguments);
 
@@ -25,14 +23,6 @@ fail(int line, const char *condition)
 {
     puts(condition);
     exit(line < 255 ? line : 255);
-}
-
-void
-wamr_sdk_panic(const char *expression, const char *file, unsigned int line)
-{
-    (void)file;
-    (void)line;
-    fail(255, expression);
 }
 
 static char received[512];
@@ -68,9 +58,9 @@ main(void)
     CHECK(strcmp(received, "#03: 0x002a - inner\n") == 0);
     CHECK(received_length == strlen(received));
 
-    print("%d %u %lu %lx %zd %zu %llu %p", -5, 7u, 123456ul, 0xabcul,
-          (ptrdiff_t)-9, (size_t)10, 12345678901ull, (void *)0);
-    CHECK(strcmp(received, "-5 7 123456 abc -9 10 12345678901 0x0") == 0);
+    print("%d %u %lu %lx %zd %zu %llu", -5, 7u, 123456ul, 0xabcul,
+          (ptrdiff_t)-9, (size_t)10, 12345678901ull);
+    CHECK(strcmp(received, "-5 7 123456 abc -9 10 12345678901") == 0);
 
     print("%" "u", (uint32_t)4000000000u);
     CHECK(strcmp(received, "4000000000") == 0);
@@ -84,11 +74,6 @@ main(void)
     print("%s", text);
     CHECK(received_length == 255);
     CHECK(received[254] == 'a' && received[255] == '\0');
-
-    /* The host receives the text before a conversion that the library does
-     * not support. */
-    print("before %f after", 1.5);
-    CHECK(strcmp(received, "before ") == 0);
 
     /* An empty text reaches the host as a zero length. */
     print("%s", "");

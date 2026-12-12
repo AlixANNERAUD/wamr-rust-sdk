@@ -5,9 +5,7 @@
 
 #include <stddef.h>
 
-#define strcmp wamr_sdk_strcmp
-#define strtok_r wamr_sdk_strtok_r
-
+/* The firmware provides these functions. */
 int strcmp(const char *left, const char *right);
 char *strtok_r(char *text, const char *delimiters, char **next);
 void *memcpy(void *restrict destination, const void *restrict source, size_t size);
