@@ -22,8 +22,10 @@ int wamr_sdk_vprintf(const char *format, va_list arguments)
     /* The text is truncated to the buffer. Stack use stays fixed. */
     char text[256];
     int length = vsnprintf(text, sizeof(text), format, arguments);
-    /* The C library terminates the text, also when it fails on a conversion
-       that it does not support. The host receives the text before it. */
+    /* The C standard does not promise a terminated text when `vsnprintf`
+       fails. Terminate it here, so that `strlen` stays in the buffer. The host
+       receives the text written before the failure. */
+    text[sizeof(text) - 1] = '\0';
     wamr_sdk_write(text, strlen(text));
     return length;
 }
