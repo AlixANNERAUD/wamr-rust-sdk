@@ -286,7 +286,10 @@ C compiler and the Rust compiler pass a `va_list` differently on Xtensa.
 The private C library does not support the conversions `%f`, `%g` and `%e`, a
 precision, the flag `-` and the length modifiers `h`, `j` and `t`. At such a
 conversion the library stops, and the host receives the text before it. The
-interpreter profile of WAMR does not use these conversions in its messages.
+messages of the interpreter profile use only supported conversions (`%d`, `%u`,
+`%x`, `%X`, `%c`, `%s`, `%p`, the length modifiers `l`, `ll` and `z`, and a
+width). The exception is the profiling helper `bh_print_time` (`%-48s`), which
+the interpreter does not call.
 
 WAMR starts with the log level warning (`BH_LOG_LEVEL_WARNING`). The embedding
 program changes it with `bh_log_set_verbose_level`.
