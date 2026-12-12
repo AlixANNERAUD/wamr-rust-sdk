@@ -88,3 +88,67 @@ extern "C" fn wamr_sdk_panic(
     let file = unsafe { core::ffi::CStr::from_ptr(file) };
     panic!("WAMR: {expression:?} at {file:?}:{line}");
 }
+
+/// The platform functions of the bare-metal profile. WAMR declares them in
+/// `platform_api_vmcore.h` and `platform_api_extension.h`. The profile runs all
+/// WAMR calls on one native thread, so the locks do nothing.
+///
+/// `os_malloc`, `os_realloc` and `os_free` are in the allocator of the SDK
+/// crate. `os_printf` and `os_vprintf` are in C, because they use `va_list`.
+#[cfg(target_os = "none")]
+mod platform {
+    use core::ffi::c_int;
+
+    extern "C" {
+        /// The lowest address of the stack that runs the guest calls. The linker
+        /// script of the firmware defines it.
+        static _stack_end: u8;
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn bh_platform_init() -> c_int {
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn bh_platform_destroy() {}
+
+    #[unsafe(no_mangle)]
+    extern "C" fn os_thread_get_stack_boundary() -> *mut u8 {
+        (&raw const _stack_end).cast_mut()
+    }
+
+    /// `korp_tid` is `int`.
+    #[unsafe(no_mangle)]
+    extern "C" fn os_self_thread() -> c_int {
+        0
+    }
+
+    /// `korp_mutex` is `int`.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn os_mutex_init(mutex: *mut c_int) -> c_int {
+        // SAFETY: WAMR passes a pointer to a mutex that it owns.
+        unsafe { mutex.write(0) };
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn os_mutex_destroy(_mutex: *mut c_int) -> c_int {
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn os_mutex_lock(_mutex: *mut c_int) -> c_int {
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn os_mutex_unlock(_mutex: *mut c_int) -> c_int {
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn os_time_get_boot_us() -> u64 {
+        0
+    }
+}

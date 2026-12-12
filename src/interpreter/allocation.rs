@@ -85,6 +85,34 @@ unsafe extern "C" fn wamr_sdk_free(pointer: *mut c_void) {
     }
 }
 
+/// The platform memory functions of WAMR. The bare-metal profile uses the same
+/// allocator for them as for the engine.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+extern "C" fn os_malloc(size: core::ffi::c_uint) -> *mut c_void {
+    wamr_sdk_allocate(false, size)
+}
+
+/// # Safety
+///
+/// WAMR passes a null pointer or a live pointer from this allocator.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn os_realloc(pointer: *mut c_void, size: core::ffi::c_uint) -> *mut c_void {
+    // SAFETY: The caller keeps the guarantee of this function.
+    unsafe { wamr_sdk_resize(false, pointer, size) }
+}
+
+/// # Safety
+///
+/// WAMR passes a null pointer or a live pointer from this allocator.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn os_free(pointer: *mut c_void) {
+    // SAFETY: The caller keeps the guarantee of this function.
+    unsafe { wamr_sdk_free(pointer) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
