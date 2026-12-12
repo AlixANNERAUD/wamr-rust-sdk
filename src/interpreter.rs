@@ -4,13 +4,13 @@ mod allocation;
 mod data;
 mod host;
 
-use alloc::{ffi::CString, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::{ffi::CStr, fmt, marker::PhantomData, num::NonZeroU32, ptr::null_mut};
 use data::HostData;
 use portable_atomic::{AtomicBool, Ordering};
 use wamr_sys::interpreter as raw;
 
-pub use host::{Arguments, Caller, HostFunction, HostModule, Parameter};
+pub use host::{signature, signature_text, Arguments, Caller, HostFunction, HostModule, Parameter};
 
 const ERROR_CAPACITY: u32 = 256;
 
@@ -37,6 +37,10 @@ pub enum Error {
     Suspended,
     /// There is no suspended call to resume.
     NotSuspended,
+    /// The call did not suspend in an import that returns an `i32`, so there
+    /// is no import result to replace. The budget suspended it, or the import
+    /// has no result.
+    NoImportResult,
     Trap(String),
 }
 
@@ -106,17 +110,11 @@ impl Drop for Registration {
 /// core, such as an interrupt handler.
 pub struct Runtime<T: 'static> {
     imports: &'static [HostModule<T>],
-    signatures: Vec<CString>,
     marker: PhantomData<*mut T>,
 }
 
 impl<T> Runtime<T> {
     pub fn new(imports: &'static [HostModule<T>]) -> Result<Self, Error> {
-        let signatures = imports
-            .iter()
-            .flat_map(|module| module.functions)
-            .map(HostFunction::signature)
-            .collect();
         let _lock = GlobalLock::acquire();
         // SAFETY: The lock serializes this with destruction. The interpreter counts its users.
         if !unsafe { raw::wamr_sdk_initialize() } {
@@ -124,28 +122,21 @@ impl<T> Runtime<T> {
         }
         Ok(Self {
             imports,
-            signatures,
             marker: PhantomData,
         })
     }
 
     /// Registers the imports. The caller must hold the lock until the result drops.
     fn register(&self) -> Result<Vec<Registration>, Error> {
-        let mut signatures = self.signatures.iter();
         let mut registrations = Vec::with_capacity(self.imports.len());
         for module in self.imports {
-            let mut symbols: Vec<_> = module
-                .functions
-                .iter()
-                .zip(signatures.by_ref())
-                .map(|(function, signature)| function.symbol(signature))
-                .collect();
+            let mut symbols: Vec<_> = module.functions.iter().map(HostFunction::symbol).collect();
             if symbols.is_empty() {
                 continue;
             }
             let count = u32::try_from(symbols.len()).map_err(|_| Error::Registration)?;
             // SAFETY: WAMR may sort this array. The registration keeps it until it
-            // unregisters it. The module name and the signatures outlive the module.
+            // unregisters it. The module name and the signatures are static.
             if !unsafe {
                 raw::wasm_runtime_register_natives_raw(
                     module.name.as_ptr(),
@@ -357,6 +348,7 @@ impl<T> Instance<'_, '_, T> {
             return Err(Error::InvalidCommand);
         }
         self.set_budget(budget);
+        *self.data.import_suspended() = false;
         // SAFETY: The command has no parameters or results.
         let success =
             unsafe { raw::wasm_runtime_call_wasm(self.execution, function, 0, null_mut()) };
@@ -369,6 +361,7 @@ impl<T> Instance<'_, '_, T> {
             return Err(Error::NotSuspended);
         }
         self.set_budget(budget);
+        *self.data.import_suspended() = false;
         // SAFETY: The environment suspended a command with no parameters or results.
         let success = unsafe { raw::wasm_runtime_resume_wasm(self.execution, 0, null_mut()) };
         self.finish_call(success)
@@ -380,22 +373,24 @@ impl<T> Instance<'_, '_, T> {
     /// Use it when an import suspends before its result is known: the import
     /// returns a placeholder, and the host gives the real result here.
     ///
-    /// # Safety
-    ///
-    /// The call must be suspended by [`Caller::suspend`] in an import that
-    /// returns an `i32`, with no resume since. If the budget suspended the
-    /// call, the value replaces the top of the guest operand stack.
-    pub unsafe fn resume_with_result(
-        &mut self,
-        result: i32,
-        budget: NonZeroU32,
-    ) -> Result<Call, Error> {
+    /// Returns [`Error::NoImportResult`] and keeps the suspended call unless
+    /// [`Caller::suspend`] suspended it in an import that returns an `i32`.
+    /// After a suspension by the budget, the top of the operand stack is a
+    /// guest value, not an import result.
+    pub fn resume_with_result(&mut self, result: i32, budget: NonZeroU32) -> Result<Call, Error> {
         if !self.suspended {
             return Err(Error::NotSuspended);
         }
-        // SAFETY: The environment is live and suspended, and the caller
-        // guarantees that the suspended frame holds an i32 import result.
-        unsafe { raw::wamr_sdk_set_import_result(self.execution, result as u32) };
+        if !*self.data.import_suspended() {
+            return Err(Error::NoImportResult);
+        }
+        // SAFETY: The environment is live and suspended. The flag shows that
+        // an import with one i32 result asked for the suspension, so the
+        // interpreter stopped before the instruction after the call, with the
+        // result in the suspended frame.
+        if !unsafe { raw::wamr_sdk_set_import_result(self.execution, result as u32) } {
+            return Err(Error::NoImportResult);
+        }
         self.resume(budget)
     }
 
@@ -409,6 +404,11 @@ impl<T> Instance<'_, '_, T> {
         // SAFETY: The instance and environment remain live while we read their status.
         unsafe {
             self.suspended = !success && raw::wasm_runtime_can_resume_wasm(self.execution);
+            if !self.suspended {
+                // An import can suspend as the last action of the call, such
+                // as a tail call from the command. The call then ends.
+                *self.data.import_suspended() = false;
+            }
             if success {
                 Ok(Call::Complete)
             } else if self.suspended {

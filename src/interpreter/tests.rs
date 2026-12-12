@@ -19,12 +19,7 @@ fn parse(text: &str) -> Vec<u8> {
 
 static WAIT: &[HostModule<u32>] = &[HostModule {
     name: c"host",
-    functions: &[HostFunction::new(
-        c"wait",
-        &[Parameter::I32, Parameter::I64],
-        true,
-        wait,
-    )],
+    functions: &[HostFunction::new(c"wait", c"(iI)i", wait)],
 }];
 
 fn wait(mut caller: Caller<'_, u32>, arguments: Arguments<'_>) -> i32 {
@@ -38,7 +33,7 @@ fn wait(mut caller: Caller<'_, u32>, arguments: Arguments<'_>) -> i32 {
 /// Records the extent of the memory at each call, then suspends.
 static PAUSE: &[HostModule<Vec<usize>>] = &[HostModule {
     name: c"host",
-    functions: &[HostFunction::new(c"pause", &[], false, pause)],
+    functions: &[HostFunction::new(c"pause", c"()", pause)],
 }];
 
 fn pause(mut caller: Caller<'_, Vec<usize>>, _: Arguments<'_>) -> i32 {
@@ -94,12 +89,11 @@ fn resume_with_result_replaces_the_result_of_the_suspending_import() {
     let mut instance = module.instantiate(0, STACK_SIZE, 0).unwrap();
 
     assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
-    // SAFETY: The import `wait` suspended the call and returns an i32.
-    let call = unsafe { instance.resume_with_result(-3, BUDGET) }.unwrap();
+    let call = instance.resume_with_result(-3, BUDGET).unwrap();
     assert_eq!(call, Call::Suspended);
     assert_eq!(*instance.data(), 2);
-    // SAFETY: The import `wait` suspended the call, through a tail call.
-    let call = unsafe { instance.resume_with_result(123, BUDGET) }.unwrap();
+    // The import `wait` suspended the call again, through a tail call.
+    let call = instance.resume_with_result(123, BUDGET).unwrap();
     assert_eq!(call, Call::Complete);
     let memory = instance.data_and_memory().unwrap().1;
     assert_eq!(&memory[16..20], &997i32.to_le_bytes());
@@ -115,9 +109,180 @@ fn resume_with_result_without_a_suspended_call_is_an_error() {
         .unwrap();
     let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
 
-    // SAFETY: No call is suspended, so nothing is written.
-    let result = unsafe { instance.resume_with_result(1, BUDGET) };
+    let result = instance.resume_with_result(1, BUDGET);
     assert!(matches!(result, Err(Error::NotSuspended)));
+}
+
+/// Checks that `resume_with_result` refuses the suspended call and keeps it:
+/// the guest stores 5 at address 0, then completes, and nothing changes it.
+fn assert_no_import_result(instance: &mut Instance<'_, '_, impl Sized>) {
+    assert!(matches!(
+        instance.resume_with_result(-1, BUDGET),
+        Err(Error::NoImportResult)
+    ));
+    assert_eq!(instance.resume(NonZeroU32::MAX).unwrap(), Call::Complete);
+    assert_eq!(
+        instance.data_and_memory().unwrap().1[..4],
+        5i32.to_le_bytes()
+    );
+}
+
+#[test]
+fn resume_with_result_after_a_budget_suspension_is_refused() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    // The budget stops the loop with values of the guest on the operand stack.
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "wait" (func $wait (param i32 i64) (result i32)))
+            (memory 1 1)
+            (func (export "_start") (local $count i32)
+                (i32.const 5)
+                (loop $again
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                    (br_if $again (i32.lt_u (local.get $count) (i32.const 1000))))
+                (local.set $count)
+                (i32.store (i32.const 0) (local.get $count)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(0, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_no_import_result(&mut instance);
+}
+
+#[test]
+fn resume_with_result_after_an_import_that_returned_before_the_budget_is_refused() {
+    let _serial = serial();
+    // `step` asks for a suspension. The call after it does not, and the budget
+    // stops the guest later. Only the first suspension has an import result.
+    static RETURN: &[HostModule<u32>] = &[HostModule {
+        name: c"host",
+        functions: &[
+            HostFunction::new(c"wait", c"(iI)i", wait),
+            HostFunction::new(c"value", c"()i", value),
+        ],
+    }];
+
+    fn value(_: Caller<'_, u32>, _: Arguments<'_>) -> i32 {
+        5
+    }
+
+    let runtime = Runtime::new(RETURN).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "wait" (func $wait (param i32 i64) (result i32)))
+            (import "host" "value" (func $value (result i32)))
+            (memory 1 1)
+            (func (export "_start") (local $count i32)
+                (drop (call $wait (i32.const 7) (i64.const 9)))
+                (call $value)
+                (loop $again
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                    (br_if $again (i32.lt_u (local.get $count) (i32.const 1000))))
+                (local.set $count)
+                (i32.store (i32.const 0) (local.get $count)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(0, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_eq!(instance.resume(BUDGET).unwrap(), Call::Suspended);
+    assert_no_import_result(&mut instance);
+}
+
+#[test]
+fn resume_with_result_after_an_import_without_a_result_is_refused() {
+    let _serial = serial();
+    static PAUSE_ONLY: &[HostModule<u32>] = &[HostModule {
+        name: c"host",
+        functions: &[HostFunction::new(c"pause", c"()", pause_only)],
+    }];
+
+    fn pause_only(mut caller: Caller<'_, u32>, _: Arguments<'_>) -> i32 {
+        caller.suspend();
+        0
+    }
+
+    let runtime = Runtime::new(PAUSE_ONLY).unwrap();
+    // The value 5 is on the operand stack when the import suspends.
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "pause" (func $pause))
+            (memory 1 1)
+            (func (export "_start") (local $value i32)
+                (i32.const 5)
+                (call $pause)
+                (local.set $value)
+                (i32.store (i32.const 0) (local.get $value)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(0, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    assert_no_import_result(&mut instance);
+}
+
+// The host functions declare no `i64` result, so a module that expects one
+// does not load, and no call can suspend in such an import.
+#[test]
+fn an_import_with_an_i64_result_is_unlinked() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    let result = runtime
+        .load(parse(
+            r#"(module (import "host" "wait" (func (param i32 i64) (result i64))))"#,
+        ))
+        .map(|_| ());
+    assert!(matches!(result, Err(Error::UnlinkedImport)), "{result:?}");
+}
+
+// A tail call from the command to an import that suspends leaves no
+// instruction to stop at: the call completes, and no result is pending.
+#[test]
+fn a_tail_call_from_the_command_to_a_suspending_import_completes() {
+    let _serial = serial();
+    static WAIT_VOID: &[HostModule<u32>] = &[HostModule {
+        name: c"host",
+        functions: &[HostFunction::new(c"pause", c"()", pause_only)],
+    }];
+
+    fn pause_only(mut caller: Caller<'_, u32>, _: Arguments<'_>) -> i32 {
+        *caller.data_mut() += 1;
+        caller.suspend();
+        0
+    }
+
+    let runtime = Runtime::new(WAIT_VOID).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "pause" (func $pause))
+            (func (export "_start") (return_call $pause)))"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(0, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+    assert_eq!(*instance.data(), 1);
+    assert!(matches!(
+        instance.resume_with_result(1, BUDGET),
+        Err(Error::NotSuspended)
+    ));
+}
+
+#[test]
+fn a_signature_built_in_a_constant_matches_the_literal() {
+    const BUILT: [u8; 6] = signature(&[Parameter::I32, Parameter::I64], true);
+    assert_eq!(signature_text(&BUILT), c"(iI)i");
+    const EMPTY: [u8; 4] = signature(&[], false);
+    assert_eq!(signature_text(&EMPTY), c"()");
 }
 
 #[test]
@@ -258,7 +423,7 @@ fn a_guest_trap_is_an_error() {
 fn a_caller_trap_ends_the_call_with_its_message() {
     static DENY: &[HostModule<()>] = &[HostModule {
         name: c"host",
-        functions: &[HostFunction::new(c"deny", &[], false, deny)],
+        functions: &[HostFunction::new(c"deny", c"()", deny)],
     }];
 
     fn deny(mut caller: Caller<'_, ()>, _: Arguments<'_>) -> i32 {
@@ -292,7 +457,7 @@ fn a_caller_trap_ends_the_call_with_its_message() {
 fn the_host_and_an_import_share_the_data_between_calls() {
     static ADD: &[HostModule<u32>] = &[HostModule {
         name: c"host",
-        functions: &[HostFunction::new(c"add", &[], false, add)],
+        functions: &[HostFunction::new(c"add", c"()", add)],
     }];
 
     fn add(mut caller: Caller<'_, u32>, _: Arguments<'_>) -> i32 {
@@ -490,7 +655,7 @@ impl Guest {
 
 static STEP: &[HostModule<Guest>] = &[HostModule {
     name: c"host",
-    functions: &[HostFunction::new(c"step", &[Parameter::I32], true, step)],
+    functions: &[HostFunction::new(c"step", c"(i)i", step)],
 }];
 
 fn step(mut caller: Caller<'_, Guest>, arguments: Arguments<'_>) -> i32 {
@@ -593,7 +758,7 @@ fn runtimes_with_the_same_import_names_link_their_own_functions() {
     // The same module and name as `STEP`, with another data type.
     static OTHER: &[HostModule<Vec<u64>>] = &[HostModule {
         name: c"host",
-        functions: &[HostFunction::new(c"step", &[Parameter::I32], true, other)],
+        functions: &[HostFunction::new(c"step", c"(i)i", other)],
     }];
 
     fn other(mut caller: Caller<'_, Vec<u64>>, arguments: Arguments<'_>) -> i32 {
