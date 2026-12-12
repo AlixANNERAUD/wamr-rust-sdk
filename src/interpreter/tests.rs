@@ -75,6 +75,52 @@ fn resume_continues_after_a_suspending_import_with_its_result() {
 }
 
 #[test]
+fn resume_with_result_replaces_the_result_of_the_suspending_import() {
+    let _serial = serial();
+    let runtime = Runtime::new(WAIT).unwrap();
+    let module = runtime
+        .load(parse(
+            r#"(module
+            (import "host" "wait" (func $wait (param i32 i64) (result i32)))
+            (memory 1 1)
+            (func $tail (result i32) (return_call $wait (i32.const 7) (i64.const 9)))
+            (func (export "_start")
+                (i32.store (i32.const 16)
+                    (i32.add (i32.const 1000) (call $wait (i32.const 7) (i64.const 9))))
+                (i32.store (i32.const 20) (call $tail)))
+        )"#,
+        ))
+        .unwrap();
+    let mut instance = module.instantiate(0, STACK_SIZE, 0).unwrap();
+
+    assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Suspended);
+    // SAFETY: The import `wait` suspended the call and returns an i32.
+    let call = unsafe { instance.resume_with_result(-3, BUDGET) }.unwrap();
+    assert_eq!(call, Call::Suspended);
+    assert_eq!(*instance.data(), 2);
+    // SAFETY: The import `wait` suspended the call, through a tail call.
+    let call = unsafe { instance.resume_with_result(123, BUDGET) }.unwrap();
+    assert_eq!(call, Call::Complete);
+    let memory = instance.data_and_memory().unwrap().1;
+    assert_eq!(&memory[16..20], &997i32.to_le_bytes());
+    assert_eq!(&memory[20..24], &123i32.to_le_bytes());
+}
+
+#[test]
+fn resume_with_result_without_a_suspended_call_is_an_error() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let module = runtime
+        .load(parse(r#"(module (func (export "_start")))"#))
+        .unwrap();
+    let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+
+    // SAFETY: No call is suspended, so nothing is written.
+    let result = unsafe { instance.resume_with_result(1, BUDGET) };
+    assert!(matches!(result, Err(Error::NotSuspended)));
+}
+
+#[test]
 fn fixed_memory_keeps_its_address_and_stops_at_the_host_limit() {
     let _serial = serial();
     let runtime = Runtime::<()>::new(&[]).unwrap();

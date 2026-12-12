@@ -1,6 +1,9 @@
 #include "wasm_export.h"
 /* The public interface does not tell whether a memory declares a maximum. */
 #include "wasm.h"
+/* The import result helper writes into the suspended interpreter frame. */
+#include "wasm_exec_env.h"
+#include "wasm_interp.h"
 
 /* allocation.rs aligns every allocation to this. It must cover max_align_t,
    which C99 does not declare, so check its two members. */
@@ -140,4 +143,26 @@ wamr_sdk_memory(wasm_module_inst_t instance, uint64_t *size)
     *size = (uint64_t)wasm_memory_get_cur_page_count(memory)
             * wasm_memory_get_bytes_per_page(memory);
     return wasm_memory_get_base_address(memory);
+}
+
+/* Replaces the 32-bit result of the import that suspended the call.
+ *
+ * An import that calls `Caller::suspend` sets the instruction limit to 0. The
+ * interpreter writes the import result to the caller frame, then suspends
+ * before the next instruction, with that frame as the suspended frame. The
+ * classic interpreter keeps the result on top of the operand stack. The fast
+ * interpreter keeps it in the slot that the call instruction named. Returns
+ * false when no call is suspended. */
+bool
+wamr_sdk_set_import_result(wasm_exec_env_t exec_env, uint32_t value)
+{
+    WASMInterpFrame *frame = exec_env->metering_suspend_frame;
+    if (!frame)
+        return false;
+#if WASM_ENABLE_FAST_INTERP != 0
+    frame->lp[frame->ret_offset] = value;
+#else
+    frame->sp[-1] = value;
+#endif
+    return true;
 }

@@ -70,6 +70,7 @@ extern "C" {
     pub fn wasm_runtime_set_instruction_count_limit(execution: Execution, limit: c_int);
     pub fn wasm_runtime_can_resume_wasm(execution: Execution) -> bool;
     pub fn wasm_runtime_resume_wasm(execution: Execution, count: u32, arguments: *mut u32) -> bool;
+    pub fn wamr_sdk_set_import_result(execution: Execution, value: u32) -> bool;
     pub fn wasm_runtime_get_exception(instance: Instance) -> *const c_char;
     pub fn wasm_runtime_set_exception(instance: Instance, message: *const c_char);
     pub fn wamr_sdk_memory(instance: Instance, size: *mut u64) -> *mut u8;

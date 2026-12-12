@@ -374,6 +374,31 @@ impl<T> Instance<'_, '_, T> {
         self.finish_call(success)
     }
 
+    /// Replaces the result of the import that suspended the call, then
+    /// continues the call.
+    ///
+    /// Use it when an import suspends before its result is known: the import
+    /// returns a placeholder, and the host gives the real result here.
+    ///
+    /// # Safety
+    ///
+    /// The call must be suspended by [`Caller::suspend`] in an import that
+    /// returns an `i32`, with no resume since. If the budget suspended the
+    /// call, the value replaces the top of the guest operand stack.
+    pub unsafe fn resume_with_result(
+        &mut self,
+        result: i32,
+        budget: NonZeroU32,
+    ) -> Result<Call, Error> {
+        if !self.suspended {
+            return Err(Error::NotSuspended);
+        }
+        // SAFETY: The environment is live and suspended, and the caller
+        // guarantees that the suspended frame holds an i32 import result.
+        unsafe { raw::wamr_sdk_set_import_result(self.execution, result as u32) };
+        self.resume(budget)
+    }
+
     fn set_budget(&mut self, budget: NonZeroU32) {
         let budget = i32::try_from(budget.get()).unwrap_or(i32::MAX);
         // SAFETY: The execution environment is live.
