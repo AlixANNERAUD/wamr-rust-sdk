@@ -34,6 +34,13 @@ extern "C" {
         module: *const c_char,
         symbols: *mut NativeSymbol,
     ) -> bool;
+    #[cfg(feature = "read_only_binary")]
+    pub fn wasm_runtime_prepare_binary(
+        source: *mut u8,
+        size: u32,
+        error: *mut c_char,
+        error_size: u32,
+    ) -> bool;
     pub fn wasm_runtime_load(
         source: *mut u8,
         size: u32,

@@ -354,3 +354,14 @@ A host that runs guests on its own stacks, such as task stacks, must call
 `Instance::set_native_stack_boundary` before it calls or resumes them. Start
 functions run during instantiation, without a budget and with the default
 stack boundary.
+
+### Read a module from immutable memory
+
+Enable `read_only_binary` for the classic interpreter. Call
+`Runtime::prepare_binary` on a writable standard binary. Discard the
+buffer on error. Store the result with a runtime format identifier.
+Preparation changes only wide untyped `drop` and `select` opcodes.
+
+Pass the prepared slice to `Runtime::load_read_only`. The loader checks
+the widths again and borrows the slice until unload. `Runtime::load`
+takes ownership of a standard binary and prepares it before loading. The option is off by default and excludes `fast_interpreter`.

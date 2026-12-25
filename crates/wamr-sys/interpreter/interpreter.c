@@ -5,6 +5,10 @@
 #include "wasm_exec_env.h"
 #include "wasm_interp.h"
 
+#if defined(WAMR_REQUIRE_READ_ONLY_BINARY) && !WASM_ENABLE_READ_ONLY_BINARY
+#error "Borrowed modules require a read-only interpreter"
+#endif
+
 /* allocation.rs aligns every allocation to this. It must cover max_align_t,
    which C99 does not declare, so check its two members. */
 #define ALLOCATION_ALIGNMENT (sizeof(void *) == 8 ? 16 : 8)

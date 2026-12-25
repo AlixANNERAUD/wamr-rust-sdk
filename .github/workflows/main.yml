@@ -71,7 +71,9 @@ jobs:
 
       - name: Run Clippy
         run: |
-          cargo clippy --all-targets --all-features
+          common=custom-section,dump-call-stack,esp-idf,host-output,hw-bound-check,log,llvmjit,multi-module,name-section
+          cargo clippy --all-targets --features "$common,fast_interpreter"
+          cargo clippy --all-targets --features "$common,read_only_binary"
 
   # all test cases with default features
   test:
@@ -110,6 +112,9 @@ jobs:
 
       - name: Run classic interpreter test cases
         run: cargo test --workspace --features interpreter
+
+      - name: Borrow a prepared binary for two instances
+        run: cargo test --lib --features read_only_binary borrow_one_binary_for_two_instances
 
       - name: Run test cases sequentially
         run: cargo test --lib -- --ignored --test-threads 1

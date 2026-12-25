@@ -4,7 +4,7 @@ mod allocation;
 mod data;
 mod host;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{ffi::CStr, fmt, marker::PhantomData, num::NonZeroU32, ptr::null_mut};
 use data::HostData;
 use portable_atomic::{AtomicBool, Ordering};
@@ -104,8 +104,8 @@ impl Drop for Registration {
 /// Instances can be suspended at the same time and resumed in any order.
 ///
 /// A runtime, its modules and its instances stay on the thread that created
-/// them. [`Runtime::new`], [`Runtime::load`] and the drop of a runtime take a
-/// spin lock. No guest code and no host import runs under it. Do not use these
+/// them. [`Runtime::new`], [`Runtime::load`], `prepare_binary`, `load_read_only`
+/// and the drop of a runtime take a spin lock. No guest code and no host import runs under it. Do not use these
 /// operations in a context that can preempt another user of them on the same
 /// core, such as an interrupt handler.
 pub struct Runtime<T: 'static> {
@@ -154,24 +154,66 @@ impl<T> Runtime<T> {
         Ok(registrations)
     }
 
-    pub fn load(&self, mut source: Vec<u8>) -> Result<Module<'_, T>, Error> {
+    pub fn load(&self, source: Vec<u8>) -> Result<Module<'_, T>, Error> {
+        #[cfg(feature = "read_only_binary")]
+        let source = {
+            let mut bytes = source;
+            self.prepare_binary(&mut bytes)?;
+            bytes
+        };
+        self.load_source(Cow::Owned(source))
+    }
+
+    /// Validate a standard binary and encode wide operands in place.
+    /// Discard the buffer on error. Keep the resulting bytes separate
+    /// from standard WebAssembly files and identify the runtime format.
+    #[cfg(feature = "read_only_binary")]
+    pub fn prepare_binary(&self, source: &mut [u8]) -> Result<(), Error> {
         let size = u32::try_from(source.len()).map_err(|_| Error::SourceSize)?;
+        let mut error = [0; ERROR_CAPACITY as usize];
+        let _lock = GlobalLock::acquire();
+        // SAFETY: Preparation borrows the entire writable buffer for this
+        // call only. The runtime is live and no import can run.
+        if unsafe {
+            raw::wasm_runtime_prepare_binary(
+                source.as_mut_ptr(),
+                size,
+                error.as_mut_ptr(),
+                ERROR_CAPACITY,
+            )
+        } {
+            Ok(())
+        } else {
+            Err(Error::Load(error_message(&error)))
+        }
+    }
+
+    /// Borrow the output of [`Self::prepare_binary`] until unload.
+    /// Loading validates the prepared bytes again.
+    /// The classic interpreter keeps references to code and data segments.
+    #[cfg(feature = "read_only_binary")]
+    pub fn load_read_only<'a>(&'a self, source: &'a [u8]) -> Result<Module<'a, T>, Error> {
+        self.load_source(Cow::Borrowed(source))
+    }
+
+    fn load_source<'a>(&'a self, source: Cow<'a, [u8]>) -> Result<Module<'a, T>, Error> {
+        let size = u32::try_from(source.len()).map_err(|_| Error::SourceSize)?;
+        #[cfg(not(feature = "read_only_binary"))]
+        let mut source = source;
+        #[cfg(not(feature = "read_only_binary"))]
+        let bytes = source.to_mut().as_mut_ptr();
+        #[cfg(feature = "read_only_binary")]
+        let bytes = source.as_ptr().cast_mut();
         let mut error = [0; ERROR_CAPACITY as usize];
         let module = {
             // The interpreter links the imports while it loads. The symbols of this
             // runtime are the only ones registered during that time.
             let _lock = GlobalLock::acquire();
             let _registrations = self.register()?;
-            // SAFETY: The interpreter validates and may edit the source. It keeps
-            // references into the source until unload, so the module owns the source.
-            unsafe {
-                raw::wasm_runtime_load(
-                    source.as_mut_ptr(),
-                    size,
-                    error.as_mut_ptr(),
-                    ERROR_CAPACITY,
-                )
-            }
+            // SAFETY: The module keeps the source until unload. A borrowed
+            // source requires the read-only loader. Its C signature still
+            // takes a mutable pointer, but it never writes through it.
+            unsafe { raw::wasm_runtime_load(bytes, size, error.as_mut_ptr(), ERROR_CAPACITY) }
         };
         if module.is_null() {
             return Err(Error::Load(error_message(&error)));
@@ -201,7 +243,7 @@ impl<T> Drop for Runtime<T> {
 
 pub struct Module<'runtime, T: 'static> {
     module: raw::Module,
-    _source: Vec<u8>,
+    _source: Cow<'runtime, [u8]>,
     _runtime: &'runtime Runtime<T>,
 }
 

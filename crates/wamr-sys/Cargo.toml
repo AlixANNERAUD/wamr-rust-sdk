@@ -35,6 +35,7 @@ cmake = "0.1"
 
 [features]
 interpreter = []
+read_only_binary = ["interpreter"]
 fast_interpreter = ["interpreter"]
 custom-section = []
 dump-call-stack = []

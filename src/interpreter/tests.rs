@@ -956,3 +956,31 @@ mod host_output {
         assert!(output.is_empty(), "{output}");
     }
 }
+
+#[test]
+#[cfg(feature = "read_only_binary")]
+fn borrow_one_binary_for_two_instances() {
+    let _serial = serial();
+    let runtime = Runtime::<()>::new(&[]).unwrap();
+    let mut bytes = parse(
+        r#"(module (memory 1 1) (data (i32.const 0) "abc")
+        (func (export "_start") (drop (i64.const 1))))"#,
+    );
+    let original = bytes.clone();
+    assert!(runtime.load_read_only(&bytes).is_err());
+    runtime.prepare_binary(&mut bytes).unwrap();
+    assert_eq!(bytes.len(), original.len());
+    assert_ne!(bytes, original);
+    assert!(runtime.load(bytes.clone()).is_err());
+    let prepared = bytes.clone();
+    let first = runtime.load_read_only(&bytes).unwrap();
+    let second = runtime.load_read_only(&bytes).unwrap();
+    for module in [&first, &second] {
+        let mut instance = module.instantiate((), STACK_SIZE, 0).unwrap();
+        assert_eq!(instance.call(c"_start", BUDGET).unwrap(), Call::Complete);
+        assert_eq!(&instance.data_and_memory().unwrap().1[..3], b"abc");
+    }
+    drop((first, second));
+    assert_eq!(bytes, prepared);
+    runtime.load(original).unwrap();
+}

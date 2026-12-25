@@ -266,6 +266,10 @@ fn build_interpreter(wamr_root: &Path, fast_interpreter: bool) {
     let mut configuration = Config::new("interpreter");
     configuration
         .define("WAMR_ROOT_DIR", wamr_root)
+        .define(
+            "WAMR_BUILD_READ_ONLY_BINARY",
+            feature_flag(cfg!(feature = "read_only_binary")),
+        )
         .define("CMAKE_TRY_COMPILE_TARGET_TYPE", "STATIC_LIBRARY")
         .define(
             "WAMR_BUILD_DUMP_CALL_STACK",
