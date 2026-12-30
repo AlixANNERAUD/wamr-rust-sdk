@@ -76,3 +76,9 @@ target_compile_options(wamr_interpreter PRIVATE -Oz -ffunction-sections -fdata-s
 # Clang makes that lookup slow with -Oz.
 set_source_files_properties("${WAMR_ROOT_DIR}/core/iwasm/interpreter/wasm_loader.c"
   PROPERTIES COMPILE_OPTIONS -Os)
+# The classic dispatch loop spills heavily and outlines load/store helpers with
+# -Oz. Compile this file at -O2 while keeping the rest of the runtime at -Oz.
+if (NOT WAMR_BUILD_FAST_INTERP)
+  set_source_files_properties("${WAMR_ROOT_DIR}/core/iwasm/interpreter/wasm_interp_classic.c"
+    PROPERTIES COMPILE_OPTIONS -O2)
+endif ()
